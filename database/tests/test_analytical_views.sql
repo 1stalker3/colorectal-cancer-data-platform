@@ -267,8 +267,10 @@ BEGIN
     FROM research.patients p
     WHERE NOT EXISTS (
         SELECT 1
-        FROM research.samples s
-        WHERE s.patient_id = p.patient_id
+        FROM research.cases c
+        JOIN research.samples s
+            ON s.case_id = c.case_id
+        WHERE c.patient_id = p.patient_id
     )
     AND NOT EXISTS (
         SELECT 1

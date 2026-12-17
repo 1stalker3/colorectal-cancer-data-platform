@@ -1,0 +1,56 @@
+name: Database CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: database-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  database-tests:
+    name: PostgreSQL 17 migrations and regression tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create CI environment
+        run: |
+          cat > .env <<'ENV'
+          POSTGRES_DB=crc_ci
+          POSTGRES_USER=crc_admin
+          POSTGRES_PASSWORD=ci_only_password_not_for_production
+          POSTGRES_PORT=5432
+          POSTGRES_DATA_DIR=./postgres-data
+          ENV
+
+      - name: Start PostgreSQL and apply migrations
+        run: docker compose up -d --wait --wait-timeout 120 postgres
+
+      - name: Show PostgreSQL version
+        run: |
+          docker compose exec -T postgres \
+            psql -U crc_admin -d crc_ci -c "SELECT version();"
+
+      - name: Run analytical view regression tests
+        run: |
+          docker compose exec -T postgres \
+            psql -U crc_admin -d crc_ci \
+            -v ON_ERROR_STOP=1 \
+            -P pager=off \
+            < database/tests/test_analytical_views.sql
+
+      - name: Stop PostgreSQL
+        if: always()
+        run: docker compose down -v

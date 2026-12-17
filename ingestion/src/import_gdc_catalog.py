@@ -1,0 +1,662 @@
+#!/usr/bin/env python3
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+import psycopg
+from dotenv import load_dotenv
+from psycopg.types.json import Jsonb
+
+
+PROJECT_ID = "TCGA-READ"
+PROJECT_NAME = "Rectum Adenocarcinoma"
+
+PROJECT_URL = (
+    "https://portal.gdc.cancer.gov/projects/TCGA-READ"
+)
+
+PROJECT_METADATA = {
+    "project_id": "TCGA-READ",
+    "name": "Rectum Adenocarcinoma",
+    "state": "open",
+    "program": {"name": "TCGA"},
+    "primary_site": [
+        "Colon",
+        "Unknown",
+        "Rectum",
+        "Rectosigmoid junction",
+        "Connective, subcutaneous and other soft tissues",
+    ],
+    "disease_type": [
+        "Adenomas and Adenocarcinomas",
+        "Cystic, Mucinous and Serous Neoplasms",
+    ],
+}
+
+ROOT_DIR = Path(__file__).resolve().parents[2]
+
+INPUT_FILE = (
+    ROOT_DIR
+    / "data/raw/gdc/tcga-read/files_enriched.jsonl"
+)
+
+load_dotenv(dotenv_path=ROOT_DIR / ".env")
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Import GDC TCGA-READ catalog."
+    )
+
+    parser.add_argument(
+        "--database",
+        default="crc_schema_test",
+        help="Target PostgreSQL database.",
+    )
+
+    parser.add_argument(
+        "--validate-only",
+        action="store_true",
+        help="Validate JSONL without database changes.",
+    )
+
+    return parser.parse_args()
+
+
+def validate_record(record, line_number):
+    required_fields = [
+        "file_id",
+        "file_name",
+        "data_format",
+        "access",
+        "data_category",
+        "data_type",
+        "file_size",
+        "md5sum",
+    ]
+
+    missing = [
+        field
+        for field in required_fields
+        if record.get(field) is None
+    ]
+
+    if missing:
+        raise ValueError(
+            f"Line {line_number}: missing fields: {missing}"
+        )
+
+    if not isinstance(record.get("cases"), list):
+        raise ValueError(
+            f"Line {line_number}: cases must be a list"
+        )
+
+
+def inspect_catalog():
+    if not INPUT_FILE.is_file():
+        raise FileNotFoundError(INPUT_FILE)
+
+    total_files = 0
+    file_ids = set()
+    case_ids = set()
+    sample_ids = set()
+
+    with INPUT_FILE.open("r", encoding="utf-8") as file:
+        for line_number, line in enumerate(file, start=1):
+            record = json.loads(line)
+
+            validate_record(record, line_number)
+
+            file_id = record["file_id"]
+
+            if file_id in file_ids:
+                raise ValueError(
+                    f"Duplicate file UUID: {file_id}"
+                )
+
+            file_ids.add(file_id)
+            total_files += 1
+
+            for case in record["cases"]:
+                case_id = case.get("case_id")
+
+                if not case_id:
+                    raise ValueError(
+                        f"Missing case UUID at line {line_number}"
+                    )
+
+                case_ids.add(case_id)
+
+                for sample in case.get("samples", []):
+                    sample_id = sample.get("sample_id")
+
+                    if not sample_id:
+                        raise ValueError(
+                            f"Missing sample UUID at line {line_number}"
+                        )
+
+                    sample_ids.add(sample_id)
+
+    print("=== GDC CATALOG VALIDATION ===")
+    print(f"Files: {total_files}")
+    print(f"Cases: {len(case_ids)}")
+    print(f"Samples: {len(sample_ids)}")
+
+    if (total_files, len(case_ids), len(sample_ids)) != (
+        10387, 172, 545
+    ):
+        raise ValueError("Unexpected catalog statistics")
+
+    print("PASS: catalog validation completed")
+
+
+def get_connection(database):
+    required_env = [
+        "POSTGRES_USER",
+        "POSTGRES_PASSWORD",
+    ]
+
+    missing = [
+        key for key in required_env
+        if not os.getenv(key)
+    ]
+
+    if missing:
+        raise RuntimeError(
+            f"Missing environment variables: {missing}"
+        )
+
+    return psycopg.connect(
+        host="127.0.0.1",
+        port=os.getenv("POSTGRES_PORT", "5432"),
+        dbname=database,
+        user=os.getenv("POSTGRES_USER"),
+        password=os.getenv("POSTGRES_PASSWORD"),
+    )
+
+
+def import_study(cursor):
+    cursor.execute(
+        """
+        INSERT INTO research.studies (
+            source,
+            accession,
+            title,
+            disease,
+            data_type,
+            organism,
+            description,
+            source_url,
+            release_version,
+            metadata
+        )
+        VALUES (
+            %s, %s, %s, %s, NULL, %s, NULL, %s, NULL, %s
+        )
+        ON CONFLICT (source, accession)
+        DO UPDATE SET
+            title = EXCLUDED.title,
+            disease = EXCLUDED.disease,
+            organism = EXCLUDED.organism,
+            source_url = EXCLUDED.source_url,
+            metadata = EXCLUDED.metadata,
+            updated_at = NOW()
+        RETURNING study_id
+        """,
+        (
+            "GDC",
+            PROJECT_ID,
+            PROJECT_NAME,
+            PROJECT_NAME,
+            "Homo sapiens",
+            PROJECT_URL,
+            Jsonb(PROJECT_METADATA),
+        ),
+    )
+
+    study_id = cursor.fetchone()[0]
+
+    print(f"Study imported: {PROJECT_ID}")
+    print(f"Internal study_id: {study_id}")
+
+    return study_id
+
+
+def import_cases(cursor, study_id):
+    cases = {}
+
+    with INPUT_FILE.open("r", encoding="utf-8") as file:
+        for line_number, line in enumerate(file, start=1):
+            record = json.loads(line)
+            validate_record(record, line_number)
+
+            for case in record["cases"]:
+                external_case_id = case["case_id"]
+
+                metadata = {
+                    key: value
+                    for key, value in case.items()
+                    if key not in ("case_id", "submitter_id", "samples")
+                }
+
+                submitter_id = case.get("submitter_id")
+
+                if external_case_id in cases:
+                    previous = cases[external_case_id]
+
+                    if previous["submitter_id"] != submitter_id:
+                        raise ValueError(
+                            "Conflicting case submitter_id: "
+                            f"{external_case_id}"
+                        )
+                else:
+                    cases[external_case_id] = {
+                        "submitter_id": submitter_id,
+                        "metadata": metadata,
+                    }
+
+    imported = 0
+
+    for external_case_id, case in cases.items():
+        cursor.execute(
+            """
+            INSERT INTO research.cases (
+                study_id,
+                external_case_id,
+                submitter_id,
+                metadata
+            )
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (study_id, external_case_id)
+            DO UPDATE SET
+                submitter_id = EXCLUDED.submitter_id,
+                metadata = EXCLUDED.metadata,
+                updated_at = NOW()
+            RETURNING case_id
+            """,
+            (
+                study_id,
+                external_case_id,
+                case["submitter_id"],
+                Jsonb(case["metadata"]),
+            ),
+        )
+
+        cursor.fetchone()
+        imported += 1
+
+    print(f"Cases imported: {imported}")
+
+    return imported
+
+
+
+def import_samples(cursor, study_id):
+    samples = {}
+
+    cursor.execute(
+        """
+        SELECT external_case_id, case_id
+        FROM research.cases
+        WHERE study_id = %s
+        """,
+        (study_id,),
+    )
+
+    case_id_map = {
+        str(external_id): internal_id
+        for external_id, internal_id in cursor.fetchall()
+    }
+
+    with INPUT_FILE.open("r", encoding="utf-8") as file:
+        for line_number, line in enumerate(file, start=1):
+            record = json.loads(line)
+            validate_record(record, line_number)
+
+            for case in record["cases"]:
+                for sample in case.get("samples", []):
+                    sample_id = sample["sample_id"]
+
+                    data = {
+                        "case_external_id": case["case_id"],
+                        "submitter_id": sample.get("submitter_id"),
+                        "sample_type": sample.get("sample_type"),
+                        "tissue_type": sample.get("tissue_type"),
+                        "tumor_descriptor": sample.get("tumor_descriptor"),
+                    }
+
+                    if not data["submitter_id"] or not data["sample_type"]:
+                        raise ValueError(
+                            f"Incomplete sample metadata: {sample_id}"
+                        )
+
+                    if sample_id in samples and samples[sample_id] != data:
+                        raise ValueError(
+                            f"Conflicting sample metadata: {sample_id}"
+                        )
+
+                    samples[sample_id] = data
+
+    imported = 0
+
+    for external_sample_id, sample in samples.items():
+        external_case_id = sample["case_external_id"]
+
+        if external_case_id not in case_id_map:
+            raise ValueError(
+                f"Case not found for sample: {external_sample_id}"
+            )
+
+        metadata = {
+            "submitter_id": sample["submitter_id"],
+            "tumor_descriptor": sample["tumor_descriptor"],
+        }
+
+        cursor.execute(
+            """
+            INSERT INTO research.samples (
+                case_id,
+                external_sample_id,
+                sample_type,
+                tissue_type,
+                tumor_status,
+                metadata
+            )
+            VALUES (%s, %s, %s, %s, NULL, %s)
+            ON CONFLICT (case_id, external_sample_id)
+            WHERE case_id IS NOT NULL
+            DO UPDATE SET
+                sample_type = EXCLUDED.sample_type,
+                tissue_type = EXCLUDED.tissue_type,
+                metadata = EXCLUDED.metadata,
+                updated_at = NOW()
+            RETURNING sample_id
+            """,
+            (
+                case_id_map[external_case_id],
+                external_sample_id,
+                sample["sample_type"],
+                sample["tissue_type"],
+                Jsonb(metadata),
+            ),
+        )
+
+        cursor.fetchone()
+        imported += 1
+
+    print(f"Samples imported: {imported}")
+    return imported
+
+
+def import_files(cursor, study_id):
+    case_id_map = {}
+    sample_id_map = {}
+
+    cursor.execute(
+        """
+        SELECT external_case_id, case_id
+        FROM research.cases
+        WHERE study_id = %s
+        """,
+        (study_id,),
+    )
+
+    case_id_map = {
+        str(external_id): internal_id
+        for external_id, internal_id in cursor.fetchall()
+    }
+
+    cursor.execute(
+        """
+        SELECT s.external_sample_id, s.sample_id
+        FROM research.samples s
+        JOIN research.cases c ON c.case_id = s.case_id
+        WHERE c.study_id = %s
+        """,
+        (study_id,),
+    )
+
+    sample_id_map = {
+        str(external_id): internal_id
+        for external_id, internal_id in cursor.fetchall()
+    }
+
+    imported_files = 0
+    imported_case_links = 0
+    imported_sample_links = 0
+
+    with INPUT_FILE.open("r", encoding="utf-8") as file:
+        for line_number, line in enumerate(file, start=1):
+            record = json.loads(line)
+            validate_record(record, line_number)
+
+            external_file_id = record["file_id"]
+
+            if record.get("id") != external_file_id:
+                raise ValueError(
+                    f"File ID mismatch at line {line_number}"
+                )
+
+            metadata = {
+                key: value
+                for key, value in record.items()
+                if key not in {
+                    "id",
+                    "file_id",
+                    "file_name",
+                    "data_format",
+                    "file_size",
+                    "md5sum",
+                    "access",
+                }
+            }
+
+            cursor.execute(
+                """
+                INSERT INTO research.files (
+                    external_file_id,
+                    file_name,
+                    file_format,
+                    file_size_bytes,
+                    checksum_algorithm,
+                    checksum_value,
+                    access_level,
+                    metadata
+                )
+                VALUES (%s, %s, %s, %s, 'MD5', %s, %s, %s)
+                ON CONFLICT (external_file_id)
+                WHERE external_file_id IS NOT NULL
+                DO UPDATE SET
+                    file_name = EXCLUDED.file_name,
+                    file_format = EXCLUDED.file_format,
+                    file_size_bytes = EXCLUDED.file_size_bytes,
+                    checksum_algorithm = EXCLUDED.checksum_algorithm,
+                    checksum_value = EXCLUDED.checksum_value,
+                    access_level = EXCLUDED.access_level,
+                    metadata = EXCLUDED.metadata,
+                    updated_at = NOW()
+                RETURNING file_id
+                """,
+                (
+                    external_file_id,
+                    record["file_name"],
+                    record["data_format"],
+                    record["file_size"],
+                    record["md5sum"],
+                    record["access"],
+                    Jsonb(metadata),
+                ),
+            )
+
+            internal_file_id = cursor.fetchone()[0]
+            imported_files += 1
+
+            for case in record["cases"]:
+                external_case_id = case["case_id"]
+
+                if external_case_id not in case_id_map:
+                    raise ValueError(
+                        f"Unknown case UUID: {external_case_id}"
+                    )
+
+                cursor.execute(
+                    """
+                    INSERT INTO research.file_cases (
+                        file_id,
+                        case_id
+                    )
+                    VALUES (%s, %s)
+                    ON CONFLICT (file_id, case_id) DO NOTHING
+                    """,
+                    (
+                        internal_file_id,
+                        case_id_map[external_case_id],
+                    ),
+                )
+
+                imported_case_links += 1
+
+                for sample in case.get("samples", []):
+                    external_sample_id = sample["sample_id"]
+
+                    if external_sample_id not in sample_id_map:
+                        raise ValueError(
+                            f"Unknown sample UUID: {external_sample_id}"
+                        )
+
+                    cursor.execute(
+                        """
+                        INSERT INTO research.file_samples (
+                            file_id,
+                            sample_id
+                        )
+                        VALUES (%s, %s)
+                        ON CONFLICT (file_id, sample_id) DO NOTHING
+                        """,
+                        (
+                            internal_file_id,
+                            sample_id_map[external_sample_id],
+                        ),
+                    )
+
+                    imported_sample_links += 1
+
+    print(f"Files imported: {imported_files}")
+    print(f"File-case links processed: {imported_case_links}")
+    print(f"File-sample links processed: {imported_sample_links}")
+
+    return imported_files, imported_case_links, imported_sample_links
+
+
+def main():
+    args = parse_args()
+
+    if args.validate_only:
+        inspect_catalog()
+        return
+
+    if not INPUT_FILE.is_file():
+        raise FileNotFoundError(INPUT_FILE)
+
+    print("=== GDC STUDY, CASE, SAMPLE AND FILE IMPORT ===")
+    print(f"Target database: {args.database}")
+
+    with get_connection(args.database) as conn:
+        with conn.transaction():
+            with conn.cursor() as cursor:
+                study_id = import_study(cursor)
+                cases_count = import_cases(cursor, study_id)
+                samples_count = import_samples(cursor, study_id)
+
+                (
+                    files_count,
+                    file_cases_count,
+                    file_samples_count,
+                ) = import_files(cursor, study_id)
+
+                checks = {
+                    "studies": (
+                        "SELECT COUNT(*) FROM research.studies "
+                        "WHERE study_id = %s",
+                        (study_id,),
+                        1,
+                    ),
+                    "cases": (
+                        "SELECT COUNT(*) FROM research.cases "
+                        "WHERE study_id = %s",
+                        (study_id,),
+                        cases_count,
+                    ),
+                    "samples": (
+                        """
+                        SELECT COUNT(*)
+                        FROM research.samples s
+                        JOIN research.cases c ON c.case_id = s.case_id
+                        WHERE c.study_id = %s
+                        """,
+                        (study_id,),
+                        samples_count,
+                    ),
+                    "files": (
+                        """
+                        SELECT COUNT(DISTINCT f.file_id)
+                        FROM research.files f
+                        JOIN research.file_cases fc ON fc.file_id = f.file_id
+                        JOIN research.cases c ON c.case_id = fc.case_id
+                        WHERE c.study_id = %s
+                        """,
+                        (study_id,),
+                        files_count,
+                    ),
+                    "file_cases": (
+                        """
+                        SELECT COUNT(*)
+                        FROM research.file_cases fc
+                        JOIN research.cases c ON c.case_id = fc.case_id
+                        WHERE c.study_id = %s
+                        """,
+                        (study_id,),
+                        file_cases_count,
+                    ),
+                    "file_samples": (
+                        """
+                        SELECT COUNT(*)
+                        FROM research.file_samples fs
+                        JOIN research.samples s ON s.sample_id = fs.sample_id
+                        JOIN research.cases c ON c.case_id = s.case_id
+                        WHERE c.study_id = %s
+                        """,
+                        (study_id,),
+                        file_samples_count,
+                    ),
+                }
+
+                print("\n=== DATABASE TRANSACTION CHECK ===")
+
+                for table_name, (query, params, expected) in checks.items():
+                    cursor.execute(query, params)
+                    actual = cursor.fetchone()[0]
+
+                    print(
+                        f"{table_name}: "
+                        f"expected={expected}, actual={actual}"
+                    )
+
+                    if actual != expected:
+                        raise RuntimeError(
+                            f"{table_name} count mismatch: "
+                            f"expected {expected}, found {actual}"
+                        )
+
+    print("\nPASS: GDC study, cases, samples, files and relationships committed successfully")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        sys.exit(1)

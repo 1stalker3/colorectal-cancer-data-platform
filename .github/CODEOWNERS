@@ -1,0 +1,9 @@
+# Default code owner for the entire repository.
+* @1stalker3
+
+# CI/CD and repository automation.
+.github/ @1stalker3
+
+# Database schema, migrations, and ingestion code.
+database/ @1stalker3
+ingestion/ @1stalker3

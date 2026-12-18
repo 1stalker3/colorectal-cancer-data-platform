@@ -128,6 +128,16 @@ def inspect_clinical_data():
                     context,
                 )
 
+                age = diagnosis.get("age_at_diagnosis")
+                if age is not None and age < 0:
+                    raise ValueError(f"{context}: age_at_diagnosis must be >= 0")
+
+                year = diagnosis.get("year_of_diagnosis")
+                if year is not None and not 1800 <= year <= 2200:
+                    raise ValueError(
+                        f"{context}: year_of_diagnosis must be between 1800 and 2200"
+                    )
+
                 primary_flag = diagnosis.get("diagnosis_is_primary_disease")
 
                 if primary_flag is not None and not isinstance(primary_flag, bool):

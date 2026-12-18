@@ -500,3 +500,537 @@ def test_cli_reports_error_and_exits_with_status_one(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert "ERROR:" in captured.err
     assert "files_enriched.jsonl" in captured.err
+
+
+def test_import_study_executes_upsert_and_returns_study_id():
+    from unittest.mock import MagicMock
+
+    from ingestion.src.import_gdc_catalog import import_study
+
+    cursor = MagicMock()
+    cursor.fetchone.return_value = (101,)
+
+    study_id = import_study(cursor)
+
+    assert study_id == 101
+    cursor.execute.assert_called_once()
+
+    query, params = cursor.execute.call_args.args
+
+    assert "INSERT INTO research.studies" in query
+    assert "ON CONFLICT (source, accession)" in query
+    assert "DO UPDATE SET" in query
+    assert params[0] == "GDC"
+    assert params[1] == "TCGA-READ"
+    assert params[2] == "Rectum Adenocarcinoma"
+
+
+def test_import_study_wraps_metadata_in_jsonb():
+    from unittest.mock import MagicMock
+
+    from psycopg.types.json import Jsonb
+
+    from ingestion.src.import_gdc_catalog import PROJECT_METADATA, import_study
+
+    cursor = MagicMock()
+    cursor.fetchone.return_value = (101,)
+
+    import_study(cursor)
+
+    params = cursor.execute.call_args.args[1]
+
+    assert isinstance(params[6], Jsonb)
+    assert params[6].obj == PROJECT_METADATA
+
+
+def test_import_cases_inserts_case_and_wraps_metadata(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import MagicMock
+
+    from psycopg.types.json import Jsonb
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    record = valid_record()
+    record["cases"] = [
+        {
+            "case_id": "case-uuid-1",
+            "submitter_id": "TCGA-CASE-001",
+            "project": {"project_id": "TCGA-READ"},
+            "samples": [],
+        }
+    ]
+
+    input_file = tmp_path / "files_enriched.jsonl"
+    input_file.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
+
+    cursor = MagicMock()
+    cursor.fetchone.return_value = (101,)
+
+    imported = catalog.import_cases(cursor, 10)
+
+    assert imported == 1
+    cursor.execute.assert_called_once()
+
+    query, params = cursor.execute.call_args.args
+
+    assert "INSERT INTO research.cases" in query
+    assert "ON CONFLICT (study_id, external_case_id)" in query
+    assert params[0] == 10
+    assert params[1] == "case-uuid-1"
+    assert params[2] == "TCGA-CASE-001"
+    assert isinstance(params[3], Jsonb)
+    assert params[3].obj == {"project": {"project_id": "TCGA-READ"}}
+
+
+def test_import_cases_deduplicates_same_case(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import MagicMock
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    record1 = valid_record()
+    record1["cases"] = [
+        {
+            "case_id": "case-uuid-1",
+            "submitter_id": "TCGA-CASE-001",
+            "project": {"project_id": "TCGA-READ"},
+            "samples": [],
+        }
+    ]
+
+    record2 = valid_record()
+    record2["cases"] = [
+        {
+            "case_id": "case-uuid-1",
+            "submitter_id": "TCGA-CASE-001",
+            "project": {"project_id": "TCGA-READ"},
+            "samples": [],
+        }
+    ]
+
+    input_file = tmp_path / "files_enriched.jsonl"
+    input_file.write_text(
+        json.dumps(record1) + "\n" + json.dumps(record2) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
+
+    cursor = MagicMock()
+    cursor.fetchone.return_value = (101,)
+
+    imported = catalog.import_cases(cursor, 10)
+
+    assert imported == 1
+    cursor.execute.assert_called_once()
+
+
+def test_import_cases_rejects_conflicting_submitter_ids(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import MagicMock
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    record1 = valid_record()
+    record1["cases"] = [
+        {
+            "case_id": "case-uuid-1",
+            "submitter_id": "TCGA-CASE-001",
+            "samples": [],
+        }
+    ]
+
+    record2 = valid_record()
+    record2["cases"] = [
+        {
+            "case_id": "case-uuid-1",
+            "submitter_id": "TCGA-CASE-999",
+            "samples": [],
+        }
+    ]
+
+    input_file = tmp_path / "files_enriched.jsonl"
+    input_file.write_text(
+        json.dumps(record1) + "\n" + json.dumps(record2) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
+
+    cursor = MagicMock()
+
+    with pytest.raises(
+        ValueError,
+        match="Conflicting case submitter_id: case-uuid-1",
+    ):
+        catalog.import_cases(cursor, 10)
+
+    cursor.execute.assert_not_called()
+
+
+def test_import_samples_inserts_sample_and_wraps_metadata(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import MagicMock
+
+    from psycopg.types.json import Jsonb
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    record = valid_record()
+    record["cases"] = [
+        {
+            "case_id": "case-uuid-1",
+            "submitter_id": "TCGA-CASE-001",
+            "samples": [
+                {
+                    "sample_id": "sample-uuid-1",
+                    "submitter_id": "TCGA-SAMPLE-001",
+                    "sample_type": "Primary Tumor",
+                    "tissue_type": "Tumor",
+                    "tumor_descriptor": "Primary",
+                }
+            ],
+        }
+    ]
+
+    input_file = tmp_path / "files_enriched.jsonl"
+    input_file.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
+
+    cursor = MagicMock()
+    cursor.fetchall.return_value = [("case-uuid-1", 101)]
+    cursor.fetchone.return_value = (201,)
+
+    imported = catalog.import_samples(cursor, 10)
+
+    assert imported == 1
+    assert cursor.execute.call_count == 2
+
+    query, params = cursor.execute.call_args.args
+
+    assert "INSERT INTO research.samples" in query
+    assert "ON CONFLICT (case_id, external_sample_id)" in query
+    assert params[0] == 101
+    assert params[1] == "sample-uuid-1"
+    assert params[2] == "Primary Tumor"
+    assert params[3] == "Tumor"
+    assert isinstance(params[4], Jsonb)
+    assert params[4].obj == {
+        "submitter_id": "TCGA-SAMPLE-001",
+        "tumor_descriptor": "Primary",
+    }
+
+
+def test_import_samples_deduplicates_identical_samples(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import MagicMock
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    sample = {
+        "sample_id": "sample-uuid-1",
+        "submitter_id": "TCGA-SAMPLE-001",
+        "sample_type": "Primary Tumor",
+        "tissue_type": "Tumor",
+        "tumor_descriptor": "Primary",
+    }
+
+    record = valid_record()
+    record["cases"] = [
+        {
+            "case_id": "case-uuid-1",
+            "submitter_id": "TCGA-CASE-001",
+            "samples": [sample, sample.copy()],
+        }
+    ]
+
+    input_file = tmp_path / "files_enriched.jsonl"
+    input_file.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
+
+    cursor = MagicMock()
+    cursor.fetchall.return_value = [("case-uuid-1", 101)]
+
+    imported = catalog.import_samples(cursor, 10)
+
+    assert imported == 1
+    assert cursor.execute.call_count == 2
+
+
+def test_import_samples_rejects_incomplete_metadata(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import MagicMock
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    record = valid_record()
+    record["cases"] = [
+        {
+            "case_id": "case-uuid-1",
+            "submitter_id": "TCGA-CASE-001",
+            "samples": [
+                {
+                    "sample_id": "sample-uuid-1",
+                    "submitter_id": None,
+                    "sample_type": "Primary Tumor",
+                }
+            ],
+        }
+    ]
+
+    input_file = tmp_path / "files_enriched.jsonl"
+    input_file.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
+
+    cursor = MagicMock()
+    cursor.fetchall.return_value = [("case-uuid-1", 101)]
+
+    with pytest.raises(
+        ValueError,
+        match="Incomplete sample metadata: sample-uuid-1",
+    ):
+        catalog.import_samples(cursor, 10)
+
+    assert cursor.execute.call_count == 1
+
+
+def test_import_samples_rejects_missing_parent_case(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import MagicMock
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    record = valid_record()
+    record["cases"] = [
+        {
+            "case_id": "case-uuid-1",
+            "submitter_id": "TCGA-CASE-001",
+            "samples": [
+                {
+                    "sample_id": "sample-uuid-1",
+                    "submitter_id": "TCGA-SAMPLE-001",
+                    "sample_type": "Primary Tumor",
+                }
+            ],
+        }
+    ]
+
+    input_file = tmp_path / "files_enriched.jsonl"
+    input_file.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
+
+    cursor = MagicMock()
+    cursor.fetchall.return_value = []
+
+    with pytest.raises(
+        ValueError,
+        match="Case not found for sample: sample-uuid-1",
+    ):
+        catalog.import_samples(cursor, 10)
+
+    assert cursor.execute.call_count == 1
+
+
+def test_import_samples_rejects_conflicting_sample_metadata(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import MagicMock
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    sample1 = {
+        "sample_id": "sample-uuid-1",
+        "submitter_id": "TCGA-SAMPLE-001",
+        "sample_type": "Primary Tumor",
+        "tissue_type": "Tumor",
+        "tumor_descriptor": "Primary",
+    }
+    sample2 = {
+        **sample1,
+        "sample_type": "Recurrent Tumor",
+    }
+
+    record = valid_record()
+    record["cases"] = [
+        {
+            "case_id": "case-uuid-1",
+            "submitter_id": "TCGA-CASE-001",
+            "samples": [sample1, sample2],
+        }
+    ]
+
+    input_file = tmp_path / "files_enriched.jsonl"
+    input_file.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
+
+    cursor = MagicMock()
+    cursor.fetchall.return_value = [("case-uuid-1", 101)]
+
+    with pytest.raises(
+        ValueError,
+        match="Conflicting sample metadata: sample-uuid-1",
+    ):
+        catalog.import_samples(cursor, 10)
+
+    assert cursor.execute.call_count == 1
+
+
+def test_import_files_inserts_file_and_relationships(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import MagicMock
+
+    from psycopg.types.json import Jsonb
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    record = valid_record()
+    record["id"] = "file-uuid-1"
+    record["file_id"] = "file-uuid-1"
+    record["cases"] = [
+        {
+            "case_id": "case-uuid-1",
+            "submitter_id": "TCGA-CASE-001",
+            "samples": [
+                {
+                    "sample_id": "sample-uuid-1",
+                    "submitter_id": "TCGA-SAMPLE-001",
+                    "sample_type": "Primary Tumor",
+                }
+            ],
+        }
+    ]
+
+    input_file = tmp_path / "files_enriched.jsonl"
+    input_file.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
+
+    cursor = MagicMock()
+    cursor.fetchall.side_effect = [
+        [("case-uuid-1", 101)],
+        [("sample-uuid-1", 201)],
+    ]
+    cursor.fetchone.return_value = (301,)
+
+    result = catalog.import_files(cursor, 10)
+
+    assert result == (1, 1, 1)
+    assert cursor.execute.call_count == 5
+
+    file_query, file_params = cursor.execute.call_args_list[2].args
+    assert "INSERT INTO research.files" in file_query
+    assert "ON CONFLICT (external_file_id)" in file_query
+    assert file_params[0] == "file-uuid-1"
+    assert file_params[1] == "sample.txt"
+    assert file_params[2] == "TXT"
+    assert file_params[3] == 1024
+    assert file_params[4] == "abc123"
+    assert file_params[5] == "open"
+    assert isinstance(file_params[6], Jsonb)
+    assert file_params[6].obj["data_category"] == "Clinical"
+
+    case_query, case_params = cursor.execute.call_args_list[3].args
+    assert "INSERT INTO research.file_cases" in case_query
+    assert "ON CONFLICT (file_id, case_id) DO NOTHING" in case_query
+    assert case_params == (301, 101)
+
+    sample_query, sample_params = cursor.execute.call_args_list[4].args
+    assert "INSERT INTO research.file_samples" in sample_query
+    assert "ON CONFLICT (file_id, sample_id) DO NOTHING" in sample_query
+    assert sample_params == (301, 201)
+
+
+def test_import_files_rejects_file_id_mismatch(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import MagicMock
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    record = valid_record()
+    record["id"] = "different-file-uuid"
+    record["cases"] = []
+
+    input_file = tmp_path / "files_enriched.jsonl"
+    input_file.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
+
+    cursor = MagicMock()
+    cursor.fetchall.side_effect = [[], []]
+
+    with pytest.raises(ValueError, match="File ID mismatch at line 1"):
+        catalog.import_files(cursor, 10)
+
+    assert cursor.execute.call_count == 2
+
+
+def test_import_files_rejects_unknown_case_uuid(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import MagicMock
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    record = valid_record()
+    record["id"] = record["file_id"]
+    record["cases"] = [
+        {
+            "case_id": "unknown-case-uuid",
+            "submitter_id": "TCGA-CASE-001",
+            "samples": [],
+        }
+    ]
+
+    input_file = tmp_path / "files_enriched.jsonl"
+    input_file.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
+
+    cursor = MagicMock()
+    cursor.fetchall.side_effect = [[], []]
+    cursor.fetchone.return_value = (301,)
+
+    with pytest.raises(
+        ValueError,
+        match="Unknown case UUID: unknown-case-uuid",
+    ):
+        catalog.import_files(cursor, 10)
+
+    assert cursor.execute.call_count == 3
+
+
+def test_import_files_rejects_unknown_sample_uuid(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import MagicMock
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    record = valid_record()
+    record["id"] = record["file_id"]
+    record["cases"] = [
+        {
+            "case_id": "case-uuid-1",
+            "submitter_id": "TCGA-CASE-001",
+            "samples": [
+                {
+                    "sample_id": "unknown-sample-uuid",
+                    "submitter_id": "TCGA-SAMPLE-001",
+                    "sample_type": "Primary Tumor",
+                }
+            ],
+        }
+    ]
+
+    input_file = tmp_path / "files_enriched.jsonl"
+    input_file.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
+
+    cursor = MagicMock()
+    cursor.fetchall.side_effect = [
+        [("case-uuid-1", 101)],
+        [],
+    ]
+    cursor.fetchone.return_value = (301,)
+
+    with pytest.raises(
+        ValueError,
+        match="Unknown sample UUID: unknown-sample-uuid",
+    ):
+        catalog.import_files(cursor, 10)
+
+    assert cursor.execute.call_count == 4

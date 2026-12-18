@@ -1,15 +1,13 @@
-import requests
 import json
+
+import requests
 
 URL = "https://api.gdc.cancer.gov/files"
 
 payload = {
     "filters": {
         "op": "in",
-        "content": {
-            "field": "cases.project.project_id",
-            "value": ["TCGA-READ"]
-        }
+        "content": {"field": "cases.project.project_id", "value": ["TCGA-READ"]},
     },
     "format": "JSON",
     "size": "5",
@@ -20,7 +18,7 @@ payload = {
         "cases.samples.sample_id,"
         "cases.samples.submitter_id,"
         "cases.samples.sample_type"
-    )
+    ),
 }
 
 response = requests.post(URL, json=payload, timeout=30)

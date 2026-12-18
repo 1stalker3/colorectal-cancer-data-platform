@@ -2,13 +2,12 @@ import json
 import os
 import time
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
-
 
 # ============================================================
 # Configuration
@@ -43,20 +42,18 @@ FIELDS = (
 PAYLOAD = {
     "filters": {
         "op": "in",
-        "content": {
-            "field": "cases.project.project_id",
-            "value": [PROJECT_ID]
-        }
+        "content": {"field": "cases.project.project_id", "value": [PROJECT_ID]},
     },
     "format": "JSON",
     "size": PAGE_SIZE,
-    "fields": FIELDS
+    "fields": FIELDS,
 }
 
 
 # ============================================================
 # HTTP session with retry
 # ============================================================
+
 
 def create_session():
     retry_strategy = Retry(
@@ -67,7 +64,7 @@ def create_session():
         backoff_factor=2,
         status_forcelist=[429, 500, 502, 503, 504],
         allowed_methods=frozenset(["POST"]),
-        respect_retry_after_header=True
+        respect_retry_after_header=True,
     )
 
     adapter = HTTPAdapter(max_retries=retry_strategy)
@@ -82,6 +79,7 @@ def create_session():
 # API validation
 # ============================================================
 
+
 def validate_api_response(item):
     required_fields = [
         "file_id",
@@ -89,12 +87,11 @@ def validate_api_response(item):
         "data_format",
         "access",
         "data_category",
-        "data_type"
+        "data_type",
     ]
 
     missing = [
-        field for field in required_fields
-        if field not in item or item[field] is None
+        field for field in required_fields if field not in item or item[field] is None
     ]
 
     if missing:
@@ -104,18 +101,16 @@ def validate_api_response(item):
         )
 
     if not isinstance(item.get("cases"), list):
-        raise RuntimeError(
+        raise RuntimeError(  # noqa: TRY004
             f"Invalid cases structure for file {item['file_id']}"
         )
 
     for case in item["cases"]:
         if not case.get("case_id"):
-            raise RuntimeError(
-                f"Case without case_id in file {item['file_id']}"
-            )
+            raise RuntimeError(f"Case without case_id in file {item['file_id']}")
 
         if not isinstance(case.get("samples", []), list):
-            raise RuntimeError(
+            raise RuntimeError(  # noqa: TRY004
                 f"Invalid samples structure in file {item['file_id']}"
             )
 
@@ -129,6 +124,7 @@ def validate_api_response(item):
 # ============================================================
 # Main download procedure
 # ============================================================
+
 
 def main():
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -161,20 +157,12 @@ def main():
     print("=" * 65)
 
     try:
-        with PARTIAL_FILE.open(
-            "w",
-            encoding="utf-8",
-            buffering=1024 * 1024
-        ) as output:
-
+        with PARTIAL_FILE.open("w", encoding="utf-8", buffering=1024 * 1024) as output:
             while total is None or offset < total:
                 print(f"\nRequesting files from offset {offset}...")
 
                 response = session.post(
-                    URL,
-                    params={"from": offset},
-                    json=PAYLOAD,
-                    timeout=REQUEST_TIMEOUT
+                    URL, params={"from": offset}, json=PAYLOAD, timeout=REQUEST_TIMEOUT
                 )
 
                 response.raise_for_status()
@@ -182,7 +170,7 @@ def main():
                 result = response.json().get("data")
 
                 if not isinstance(result, dict):
-                    raise RuntimeError(
+                    raise RuntimeError(  # noqa: TRY004
                         "GDC response does not contain a valid data object."
                     )
 
@@ -193,9 +181,7 @@ def main():
                     total = pagination.get("total")
 
                     if not isinstance(total, int) or total < 0:
-                        raise RuntimeError(
-                            "GDC returned an invalid total file count."
-                        )
+                        raise RuntimeError("GDC returned an invalid total file count.")
 
                     print("Total files reported by GDC:", total)
 
@@ -215,11 +201,8 @@ def main():
                     seen_file_ids.add(file_id)
 
                     output.write(
-                        json.dumps(
-                            item,
-                            ensure_ascii=False,
-                            separators=(",", ":")
-                        ) + "\n"
+                        json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+                        + "\n"
                     )
 
                     access_levels.update([item.get("access") or "Unknown"])
@@ -227,9 +210,7 @@ def main():
                     data_types.update([item.get("data_type") or "Unknown"])
                     formats.update([item.get("data_format") or "Unknown"])
                     states.update([item.get("state") or "Unknown"])
-                    strategies.update([
-                        item.get("experimental_strategy") or "Unknown"
-                    ])
+                    strategies.update([item.get("experimental_strategy") or "Unknown"])
                     platforms.update([item.get("platform") or "Unknown"])
 
                 processed += len(hits)
@@ -240,9 +221,7 @@ def main():
                 print(f"Downloaded: {processed}/{total}")
 
                 if processed > total:
-                    raise RuntimeError(
-                        "Processed file count exceeds GDC total."
-                    )
+                    raise RuntimeError("Processed file count exceeds GDC total.")
 
                 time.sleep(REQUEST_DELAY)
 
@@ -252,9 +231,7 @@ def main():
             )
 
         if len(seen_file_ids) != processed:
-            raise RuntimeError(
-                "Unique UUID count does not match processed file count."
-            )
+            raise RuntimeError("Unique UUID count does not match processed file count.")
 
         os.replace(PARTIAL_FILE, OUTPUT_FILE)
 
@@ -262,7 +239,7 @@ def main():
             "project_id": PROJECT_ID,
             "source": "NCI Genomic Data Commons",
             "api_endpoint": URL,
-            "downloaded_at": datetime.now(timezone.utc).isoformat(),
+            "downloaded_at": datetime.now(UTC).isoformat(),
             "total_files_reported_by_gdc": total,
             "files_processed": processed,
             "unique_file_ids": len(seen_file_ids),
@@ -275,16 +252,11 @@ def main():
             "states": dict(states),
             "experimental_strategies": dict(strategies),
             "platforms": dict(platforms),
-            "output_file": str(OUTPUT_FILE)
+            "output_file": str(OUTPUT_FILE),
         }
 
         MANIFEST_FILE.write_text(
-            json.dumps(
-                manifest,
-                indent=2,
-                ensure_ascii=False
-            ) + "\n",
-            encoding="utf-8"
+            json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
 
         print("\n" + "=" * 65)
@@ -302,7 +274,7 @@ def main():
             ("DATA FORMATS", formats),
             ("FILE STATES", states),
             ("EXPERIMENTAL STRATEGIES", strategies),
-            ("PLATFORMS", platforms)
+            ("PLATFORMS", platforms),
         ]:
             print(f"\n{title}")
             for name, count in counter.most_common():

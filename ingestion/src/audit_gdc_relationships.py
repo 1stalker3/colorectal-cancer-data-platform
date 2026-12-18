@@ -1,7 +1,7 @@
 import time
-import requests
-
 from collections import Counter
+
+import requests
 
 URL = "https://api.gdc.cancer.gov/files"
 PAGE_SIZE = 1000
@@ -9,10 +9,7 @@ PAGE_SIZE = 1000
 payload = {
     "filters": {
         "op": "in",
-        "content": {
-            "field": "cases.project.project_id",
-            "value": ["TCGA-READ"]
-        }
+        "content": {"field": "cases.project.project_id", "value": ["TCGA-READ"]},
     },
     "format": "JSON",
     "size": PAGE_SIZE,
@@ -22,7 +19,7 @@ payload = {
         "cases.samples.sample_id,"
         "cases.samples.submitter_id,"
         "cases.samples.sample_type"
-    )
+    ),
 }
 
 session = requests.Session()
@@ -46,12 +43,7 @@ processed = 0
 print("Starting GDC relationship audit...")
 
 while total is None or offset < total:
-    response = session.post(
-        URL,
-        params={"from": offset},
-        json=payload,
-        timeout=90
-    )
+    response = session.post(URL, params={"from": offset}, json=payload, timeout=90)
     response.raise_for_status()
 
     result = response.json()["data"]
@@ -91,9 +83,7 @@ while total is None or offset < total:
                     sample_ids.add(sample_id)
                     file_sample_ids.add(sample_id)
 
-                sample_types.update([
-                    sample.get("sample_type") or "Unknown"
-                ])
+                sample_types.update([sample.get("sample_type") or "Unknown"])
 
         if len(file_case_ids) > 1:
             files_with_multiple_cases += 1

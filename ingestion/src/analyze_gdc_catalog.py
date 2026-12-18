@@ -1,6 +1,7 @@
-import requests
 import time
 from collections import Counter
+
+import requests
 
 URL = "https://api.gdc.cancer.gov/files"
 
@@ -9,14 +10,11 @@ PAGE_SIZE = 1000
 payload = {
     "filters": {
         "op": "in",
-        "content": {
-            "field": "cases.project.project_id",
-            "value": ["TCGA-READ"]
-        }
+        "content": {"field": "cases.project.project_id", "value": ["TCGA-READ"]},
     },
     "format": "JSON",
     "size": PAGE_SIZE,
-    "fields": "data_category,data_type,data_format,access"
+    "fields": "data_category,data_type,data_format,access",
 }
 
 session = requests.Session()
@@ -33,12 +31,7 @@ processed = 0
 while total is None or offset < total:
     params = {"from": offset}
 
-    response = session.post(
-        URL,
-        params=params,
-        json=payload,
-        timeout=60
-    )
+    response = session.post(URL, params=params, json=payload, timeout=60)
     response.raise_for_status()
 
     result = response.json()["data"]

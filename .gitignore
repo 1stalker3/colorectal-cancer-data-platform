@@ -39,3 +39,8 @@ minio-data/
 
 # Database backups
 backups/
+
+# Test coverage artifacts
+.coverage
+.coverage.*
+htmlcov/

@@ -1,0 +1,502 @@
+import sys
+
+import pytest
+
+from ingestion.src.import_gdc_catalog import parse_args, validate_record
+
+
+def valid_record():
+    return {
+        "file_id": "file-uuid",
+        "file_name": "sample.txt",
+        "data_format": "TXT",
+        "access": "open",
+        "data_category": "Clinical",
+        "data_type": "Clinical Supplement",
+        "file_size": 1024,
+        "md5sum": "abc123",
+        "cases": [],
+    }
+
+
+def test_validate_record_accepts_valid_record():
+    validate_record(valid_record(), 1)
+
+
+def test_validate_record_rejects_missing_required_field():
+    record = valid_record()
+    del record["file_name"]
+
+    with pytest.raises(ValueError, match="missing fields"):
+        validate_record(record, 1)
+
+
+def test_validate_record_rejects_non_list_cases():
+    record = valid_record()
+    record["cases"] = {}
+
+    with pytest.raises(TypeError, match="cases must be a list"):
+        validate_record(record, 1)
+
+
+def test_parse_args_uses_default_values(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["import_gdc_catalog.py"])
+
+    args = parse_args()
+
+    assert args.database == "crc_schema_test"
+    assert args.validate_only is False
+
+
+def test_parse_args_accepts_custom_database(monkeypatch):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["import_gdc_catalog.py", "--database", "test_database"],
+    )
+
+    args = parse_args()
+
+    assert args.database == "test_database"
+    assert args.validate_only is False
+
+
+def test_parse_args_accepts_validate_only(monkeypatch):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["import_gdc_catalog.py", "--validate-only"],
+    )
+
+    args = parse_args()
+
+    assert args.database == "crc_schema_test"
+    assert args.validate_only is True
+
+
+def test_parse_args_accepts_both_options(monkeypatch):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "import_gdc_catalog.py",
+            "--database",
+            "test_database",
+            "--validate-only",
+        ],
+    )
+
+    args = parse_args()
+
+    assert args.database == "test_database"
+    assert args.validate_only is True
+
+
+def test_get_connection_rejects_missing_environment_variables(monkeypatch):
+    from ingestion.src.import_gdc_catalog import get_connection
+
+    monkeypatch.delenv("POSTGRES_USER", raising=False)
+    monkeypatch.delenv("POSTGRES_PASSWORD", raising=False)
+
+    with pytest.raises(RuntimeError, match="Missing environment variables"):
+        get_connection("test_database")
+
+
+def test_get_connection_uses_environment_variables(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    monkeypatch.setenv("POSTGRES_USER", "test_user")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "test_password")
+    monkeypatch.setenv("POSTGRES_PORT", "5433")
+
+    connect_mock = MagicMock()
+    monkeypatch.setattr(catalog.psycopg, "connect", connect_mock)
+
+    result = catalog.get_connection("test_database")
+
+    connect_mock.assert_called_once_with(
+        host="127.0.0.1",
+        port="5433",
+        dbname="test_database",
+        user="test_user",
+        password="test_password",
+    )
+    assert result is connect_mock.return_value
+
+
+def test_get_connection_uses_default_port(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    monkeypatch.setenv("POSTGRES_USER", "test_user")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "test_password")
+    monkeypatch.delenv("POSTGRES_PORT", raising=False)
+
+    connect_mock = MagicMock()
+    monkeypatch.setattr(catalog.psycopg, "connect", connect_mock)
+
+    catalog.get_connection("test_database")
+
+    assert connect_mock.call_args.kwargs["port"] == "5432"
+
+
+def test_main_validate_only_does_not_connect_to_database(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["import_gdc_catalog.py", "--validate-only"],
+    )
+
+    inspect_mock = MagicMock()
+    connection_mock = MagicMock()
+
+    monkeypatch.setattr(catalog, "inspect_catalog", inspect_mock)
+    monkeypatch.setattr(catalog, "get_connection", connection_mock)
+
+    catalog.main()
+
+    inspect_mock.assert_called_once_with()
+    connection_mock.assert_not_called()
+
+
+def test_main_rejects_missing_input_file(monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    monkeypatch.setattr(
+        catalog,
+        "parse_args",
+        lambda: type(
+            "Args",
+            (),
+            {"validate_only": False, "database": "test_database"},
+        )(),
+    )
+
+    missing_file = tmp_path / "missing.jsonl"
+    monkeypatch.setattr(catalog, "INPUT_FILE", missing_file)
+
+    connection_mock = MagicMock()
+    monkeypatch.setattr(catalog, "get_connection", connection_mock)
+
+    with pytest.raises(FileNotFoundError):
+        catalog.main()
+
+    connection_mock.assert_not_called()
+
+
+def test_main_imports_catalog_and_verifies_database_counts(monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    monkeypatch.setattr(
+        catalog,
+        "parse_args",
+        lambda: type(
+            "Args",
+            (),
+            {"validate_only": False, "database": "test_database"},
+        )(),
+    )
+    monkeypatch.setattr(catalog, "INPUT_FILE", tmp_path / "catalog.jsonl")
+    catalog.INPUT_FILE.touch()
+
+    connection_mock = MagicMock()
+    cursor_mock = MagicMock()
+
+    connection_mock.__enter__.return_value = connection_mock
+    connection_mock.transaction.return_value.__enter__.return_value = None
+    connection_mock.cursor.return_value.__enter__.return_value = cursor_mock
+
+    cursor_mock.fetchone.side_effect = [(1,), (2,), (3,), (4,), (5,), (6,)]
+
+    monkeypatch.setattr(
+        catalog,
+        "get_connection",
+        MagicMock(return_value=connection_mock),
+    )
+    monkeypatch.setattr(catalog, "import_study", MagicMock(return_value=101))
+    monkeypatch.setattr(catalog, "import_cases", MagicMock(return_value=2))
+    monkeypatch.setattr(catalog, "import_samples", MagicMock(return_value=3))
+    monkeypatch.setattr(
+        catalog,
+        "import_files",
+        MagicMock(return_value=(4, 5, 6)),
+    )
+
+    catalog.main()
+
+    catalog.get_connection.assert_called_once_with("test_database")
+    catalog.import_study.assert_called_once_with(cursor_mock)
+    catalog.import_cases.assert_called_once_with(cursor_mock, 101)
+    catalog.import_samples.assert_called_once_with(cursor_mock, 101)
+    catalog.import_files.assert_called_once_with(cursor_mock, 101)
+
+    assert cursor_mock.execute.call_count == 6
+    assert cursor_mock.fetchone.call_count == 6
+
+
+def test_main_rejects_database_count_mismatch(monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    monkeypatch.setattr(
+        catalog,
+        "parse_args",
+        lambda: type(
+            "Args",
+            (),
+            {"validate_only": False, "database": "test_database"},
+        )(),
+    )
+    monkeypatch.setattr(catalog, "INPUT_FILE", tmp_path / "catalog.jsonl")
+    catalog.INPUT_FILE.touch()
+
+    connection_mock = MagicMock()
+    cursor_mock = MagicMock()
+
+    connection_mock.__enter__.return_value = connection_mock
+    connection_mock.transaction.return_value.__enter__.return_value = None
+    connection_mock.cursor.return_value.__enter__.return_value = cursor_mock
+
+    cursor_mock.fetchone.return_value = (0,)
+
+    monkeypatch.setattr(
+        catalog,
+        "get_connection",
+        MagicMock(return_value=connection_mock),
+    )
+    monkeypatch.setattr(catalog, "import_study", MagicMock(return_value=101))
+    monkeypatch.setattr(catalog, "import_cases", MagicMock(return_value=2))
+    monkeypatch.setattr(catalog, "import_samples", MagicMock(return_value=3))
+    monkeypatch.setattr(
+        catalog,
+        "import_files",
+        MagicMock(return_value=(4, 5, 6)),
+    )
+
+    with pytest.raises(RuntimeError, match="studies count mismatch"):
+        catalog.main()
+
+    transaction_mock = connection_mock.transaction.return_value
+    transaction_mock.__exit__.assert_called_once()
+
+    exc_type, exc_value, exc_traceback = transaction_mock.__exit__.call_args.args
+    assert exc_type is RuntimeError
+    assert "studies count mismatch" in str(exc_value)
+    assert exc_traceback is not None
+
+    cursor_mock.execute.assert_called_once()
+    cursor_mock.fetchone.assert_called_once()
+
+
+def test_inspect_catalog_rejects_missing_input_file(monkeypatch, tmp_path):
+    from ingestion.src import import_gdc_catalog as catalog
+
+    missing_file = tmp_path / "missing.jsonl"
+    monkeypatch.setattr(catalog, "INPUT_FILE", missing_file)
+
+    with pytest.raises(FileNotFoundError):
+        catalog.inspect_catalog()
+
+
+def test_inspect_catalog_rejects_malformed_json(monkeypatch, tmp_path):
+    import json
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    input_file = tmp_path / "malformed.jsonl"
+    input_file.write_text("{invalid json}\n", encoding="utf-8")
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
+
+    with pytest.raises(json.JSONDecodeError):
+        catalog.inspect_catalog()
+
+
+def test_inspect_catalog_rejects_duplicate_file_uuid(monkeypatch, tmp_path):
+    from ingestion.src import import_gdc_catalog as catalog
+
+    input_file = tmp_path / "duplicate.jsonl"
+    record = {
+        "file_id": "duplicate-uuid",
+        "file_name": "sample.txt",
+        "file_size": 1024,
+        "md5sum": "0123456789abcdef0123456789abcdef",
+        "data_format": "TXT",
+        "access": "open",
+        "data_category": "Clinical",
+        "data_type": "Clinical Supplement",
+        "cases": [],
+    }
+
+    import json
+
+    input_file.write_text(
+        json.dumps(record) + "\n" + json.dumps(record) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
+
+    with pytest.raises(ValueError, match="Duplicate file UUID"):
+        catalog.inspect_catalog()
+
+
+def test_inspect_catalog_rejects_missing_case_uuid(monkeypatch, tmp_path):
+    import json
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    input_file = tmp_path / "missing_case.jsonl"
+    record = {
+        "file_id": "file-uuid",
+        "file_name": "sample.txt",
+        "file_size": 1024,
+        "md5sum": "0123456789abcdef0123456789abcdef",
+        "data_format": "TXT",
+        "access": "open",
+        "data_category": "Clinical",
+        "data_type": "Clinical Supplement",
+        "cases": [{}],
+    }
+
+    input_file.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
+
+    with pytest.raises(ValueError, match="Missing case UUID"):
+        catalog.inspect_catalog()
+
+
+def test_inspect_catalog_rejects_missing_sample_uuid(monkeypatch, tmp_path):
+    import json
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    input_file = tmp_path / "missing_sample.jsonl"
+    record = {
+        "file_id": "file-uuid",
+        "file_name": "sample.txt",
+        "file_size": 1024,
+        "md5sum": "0123456789abcdef0123456789abcdef",
+        "data_format": "TXT",
+        "access": "open",
+        "data_category": "Clinical",
+        "data_type": "Clinical Supplement",
+        "cases": [
+            {
+                "case_id": "case-uuid",
+                "samples": [{}],
+            }
+        ],
+    }
+
+    input_file.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
+
+    with pytest.raises(ValueError, match="Missing sample UUID"):
+        catalog.inspect_catalog()
+
+
+def test_inspect_catalog_rejects_unexpected_statistics(monkeypatch, tmp_path):
+    import json
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    input_file = tmp_path / "unexpected_statistics.jsonl"
+    record = {
+        "file_id": "file-uuid",
+        "file_name": "sample.txt",
+        "file_size": 1024,
+        "md5sum": "0123456789abcdef0123456789abcdef",
+        "data_format": "TXT",
+        "access": "open",
+        "data_category": "Clinical",
+        "data_type": "Clinical Supplement",
+        "cases": [],
+    }
+
+    input_file.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
+
+    with pytest.raises(ValueError, match="Unexpected catalog statistics"):
+        catalog.inspect_catalog()
+
+
+def test_inspect_catalog_accepts_expected_statistics(monkeypatch, tmp_path, capsys):
+    import json
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    input_file = tmp_path / "valid_catalog.jsonl"
+
+    cases = [
+        {
+            "case_id": f"case-{index}",
+            "samples": (
+                [{"sample_id": f"sample-{sample_index}"} for sample_index in range(545)]
+                if index == 0
+                else []
+            ),
+        }
+        for index in range(172)
+    ]
+
+    with input_file.open("w", encoding="utf-8") as file:
+        for index in range(10387):
+            record = {
+                "file_id": f"file-{index}",
+                "file_name": f"sample-{index}.txt",
+                "file_size": 1024,
+                "md5sum": "0123456789abcdef0123456789abcdef",
+                "data_format": "TXT",
+                "access": "open",
+                "data_category": "Clinical",
+                "data_type": "Clinical Supplement",
+                "cases": cases if index == 0 else [],
+            }
+            file.write(json.dumps(record) + "\n")
+
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
+
+    catalog.inspect_catalog()
+
+    output = capsys.readouterr().out
+
+    assert "Files: 10387" in output
+    assert "Cases: 172" in output
+    assert "Samples: 545" in output
+    assert "PASS: catalog validation completed" in output
+
+
+def test_cli_reports_error_and_exits_with_status_one(monkeypatch, capsys):
+    import runpy
+    import sys
+    from pathlib import Path
+
+    script_path = (
+        Path(__file__).resolve().parents[1]
+        / "ingestion"
+        / "src"
+        / "import_gdc_catalog.py"
+    )
+
+    monkeypatch.setattr(sys, "argv", [str(script_path), "--validate-only"])
+    monkeypatch.setattr(Path, "is_file", lambda self: False)
+
+    with pytest.raises(SystemExit) as exc_info:
+        runpy.run_path(str(script_path), run_name="__main__")
+
+    assert exc_info.value.code == 1
+
+    captured = capsys.readouterr()
+    assert "ERROR:" in captured.err
+    assert "files_enriched.jsonl" in captured.err

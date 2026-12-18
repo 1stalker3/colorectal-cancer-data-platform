@@ -1,19 +1,17 @@
-import requests
 from collections import Counter
+
+import requests
 
 URL = "https://api.gdc.cancer.gov/files"
 
 payload = {
     "filters": {
         "op": "in",
-        "content": {
-            "field": "cases.project.project_id",
-            "value": ["TCGA-READ"]
-        }
+        "content": {"field": "cases.project.project_id", "value": ["TCGA-READ"]},
     },
     "format": "JSON",
     "size": "1000",
-    "fields": "data_category,data_type,data_format,access"
+    "fields": "data_category,data_type,data_format,access",
 }
 
 response = requests.post(URL, json=payload, timeout=60)

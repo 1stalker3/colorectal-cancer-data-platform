@@ -11,13 +11,9 @@ import psycopg
 from dotenv import load_dotenv
 from psycopg.types.json import Jsonb
 
-
 ROOT_DIR = Path(__file__).resolve().parents[2]
 
-INPUT_FILE = (
-    ROOT_DIR
-    / "data/raw/gdc/tcga-read/clinical_cases.jsonl"
-)
+INPUT_FILE = ROOT_DIR / "data/raw/gdc/tcga-read/clinical_cases.jsonl"
 
 PROJECT_ID = "TCGA-READ"
 
@@ -68,12 +64,8 @@ def parse_args():
 
 
 def validate_integer(value, field, context):
-    if value is not None and (
-        not isinstance(value, int) or isinstance(value, bool)
-    ):
-        raise ValueError(
-            f"{context}: {field} must be an integer or null"
-        )
+    if value is not None and (not isinstance(value, int) or isinstance(value, bool)):
+        raise ValueError(f"{context}: {field} must be an integer or null")
 
 
 def inspect_clinical_data():
@@ -91,53 +83,36 @@ def inspect_clinical_data():
             external_case_id = record.get("case_id")
 
             if not external_case_id:
-                raise ValueError(
-                    f"Line {line_number}: missing case_id"
-                )
+                raise ValueError(f"Line {line_number}: missing case_id")
 
             try:
                 uuid.UUID(external_case_id)
             except (ValueError, TypeError):
-                raise ValueError(
-                    f"Line {line_number}: invalid case UUID"
-                )
+                raise ValueError(f"Line {line_number}: invalid case UUID") from None
 
             cases.add(external_case_id)
 
             diagnoses = record.get("diagnoses")
 
             if not isinstance(diagnoses, list):
-                raise ValueError(
-                    f"Line {line_number}: diagnoses must be a list"
-                )
+                raise TypeError(f"Line {line_number}: diagnoses must be a list")
 
-            for diagnosis_number, diagnosis in enumerate(
-                diagnoses, start=1
-            ):
-                context = (
-                    f"Line {line_number}, "
-                    f"diagnosis {diagnosis_number}"
-                )
+            for diagnosis_number, diagnosis in enumerate(diagnoses, start=1):
+                context = f"Line {line_number}, diagnosis {diagnosis_number}"
 
                 diagnosis_id = diagnosis.get("diagnosis_id")
                 submitter_id = diagnosis.get("submitter_id")
 
                 if not diagnosis_id or not submitter_id:
-                    raise ValueError(
-                        f"{context}: missing diagnosis_id or submitter_id"
-                    )
+                    raise ValueError(f"{context}: missing diagnosis_id or submitter_id")
 
                 try:
                     parsed_id = str(uuid.UUID(diagnosis_id))
                 except (ValueError, TypeError):
-                    raise ValueError(
-                        f"{context}: invalid diagnosis UUID"
-                    )
+                    raise ValueError(f"{context}: invalid diagnosis UUID") from None
 
                 if parsed_id in diagnosis_ids:
-                    raise ValueError(
-                        f"{context}: duplicate diagnosis UUID {parsed_id}"
-                    )
+                    raise ValueError(f"{context}: duplicate diagnosis UUID {parsed_id}")
 
                 diagnosis_ids.add(parsed_id)
 
@@ -153,13 +128,9 @@ def inspect_clinical_data():
                     context,
                 )
 
-                primary_flag = diagnosis.get(
-                    "diagnosis_is_primary_disease"
-                )
+                primary_flag = diagnosis.get("diagnosis_is_primary_disease")
 
-                if primary_flag is not None and not isinstance(
-                    primary_flag, bool
-                ):
+                if primary_flag is not None and not isinstance(primary_flag, bool):
                     raise ValueError(
                         f"{context}: diagnosis_is_primary_disease "
                         "must be boolean or null"
@@ -173,14 +144,11 @@ def inspect_clinical_data():
     print(f"Unique diagnosis UUIDs: {len(diagnosis_ids)}")
 
     if len(cases) != EXPECTED_CASES:
-        raise ValueError(
-            f"Expected {EXPECTED_CASES} cases, found {len(cases)}"
-        )
+        raise ValueError(f"Expected {EXPECTED_CASES} cases, found {len(cases)}")
 
     if total_diagnoses != EXPECTED_DIAGNOSES:
         raise ValueError(
-            f"Expected {EXPECTED_DIAGNOSES} diagnoses, "
-            f"found {total_diagnoses}"
+            f"Expected {EXPECTED_DIAGNOSES} diagnoses, found {total_diagnoses}"
         )
 
     if len(diagnosis_ids) != total_diagnoses:
@@ -195,15 +163,10 @@ def get_connection(database):
         "POSTGRES_PASSWORD",
     ]
 
-    missing = [
-        key for key in required_env
-        if not os.getenv(key)
-    ]
+    missing = [key for key in required_env if not os.getenv(key)]
 
     if missing:
-        raise RuntimeError(
-            f"Missing environment variables: {missing}"
-        )
+        raise RuntimeError(f"Missing environment variables: {missing}")
 
     return psycopg.connect(
         host="127.0.0.1",
@@ -218,14 +181,12 @@ def load_diagnoses():
     diagnoses = {}
 
     with INPUT_FILE.open("r", encoding="utf-8") as file:
-        for line_number, line in enumerate(file, start=1):
+        for line in file:
             record = json.loads(line)
             external_case_id = str(uuid.UUID(record["case_id"]))
 
             for diagnosis in record["diagnoses"]:
-                external_diagnosis_id = str(
-                    uuid.UUID(diagnosis["diagnosis_id"])
-                )
+                external_diagnosis_id = str(uuid.UUID(diagnosis["diagnosis_id"]))
 
                 data = {
                     "case_external_id": external_case_id,
@@ -240,30 +201,16 @@ def load_diagnoses():
                     ),
                     "icd_10_code": diagnosis.get("icd_10_code"),
                     "morphology": diagnosis.get("morphology"),
-                    "classification_of_tumor": diagnosis.get(
-                        "classification_of_tumor"
-                    ),
+                    "classification_of_tumor": diagnosis.get("classification_of_tumor"),
                     "diagnosis_is_primary_disease": diagnosis.get(
                         "diagnosis_is_primary_disease"
                     ),
-                    "ajcc_pathologic_stage": diagnosis.get(
-                        "ajcc_pathologic_stage"
-                    ),
-                    "ajcc_pathologic_t": diagnosis.get(
-                        "ajcc_pathologic_t"
-                    ),
-                    "ajcc_pathologic_n": diagnosis.get(
-                        "ajcc_pathologic_n"
-                    ),
-                    "ajcc_pathologic_m": diagnosis.get(
-                        "ajcc_pathologic_m"
-                    ),
-                    "age_at_diagnosis": diagnosis.get(
-                        "age_at_diagnosis"
-                    ),
-                    "year_of_diagnosis": diagnosis.get(
-                        "year_of_diagnosis"
-                    ),
+                    "ajcc_pathologic_stage": diagnosis.get("ajcc_pathologic_stage"),
+                    "ajcc_pathologic_t": diagnosis.get("ajcc_pathologic_t"),
+                    "ajcc_pathologic_n": diagnosis.get("ajcc_pathologic_n"),
+                    "ajcc_pathologic_m": diagnosis.get("ajcc_pathologic_m"),
+                    "age_at_diagnosis": diagnosis.get("age_at_diagnosis"),
+                    "year_of_diagnosis": diagnosis.get("year_of_diagnosis"),
                     "tumor_grade": diagnosis.get("tumor_grade"),
                     "last_known_disease_status": diagnosis.get(
                         "last_known_disease_status"
@@ -279,8 +226,7 @@ def load_diagnoses():
 
                 if previous is not None and previous != data:
                     raise ValueError(
-                        "Conflicting diagnosis record: "
-                        f"{external_diagnosis_id}"
+                        f"Conflicting diagnosis record: {external_diagnosis_id}"
                     )
 
                 diagnoses[external_diagnosis_id] = data
@@ -301,14 +247,12 @@ def import_diagnoses(cursor, diagnoses):
     )
 
     case_id_map = {
-        str(external_id): internal_id
-        for external_id, internal_id in cursor.fetchall()
+        str(external_id): internal_id for external_id, internal_id in cursor.fetchall()
     }
 
     if len(case_id_map) != EXPECTED_CASES:
         raise RuntimeError(
-            f"Expected {EXPECTED_CASES} database cases, "
-            f"found {len(case_id_map)}"
+            f"Expected {EXPECTED_CASES} database cases, found {len(case_id_map)}"
         )
 
     imported = 0
@@ -317,10 +261,7 @@ def import_diagnoses(cursor, diagnoses):
         external_case_id = diagnosis["case_external_id"]
 
         if external_case_id not in case_id_map:
-            raise ValueError(
-                "Case UUID not found in database: "
-                f"{external_case_id}"
-            )
+            raise ValueError(f"Case UUID not found in database: {external_case_id}")
 
         cursor.execute(
             """
@@ -422,13 +363,15 @@ def main():
 
     diagnoses = load_diagnoses()
 
-    with get_connection(args.database) as conn:
-        with conn.transaction():
-            with conn.cursor() as cursor:
-                imported = import_diagnoses(cursor, diagnoses)
+    with (
+        get_connection(args.database) as conn,
+        conn.transaction(),
+        conn.cursor() as cursor,
+    ):
+        imported = import_diagnoses(cursor, diagnoses)
 
-                cursor.execute(
-                    """
+        cursor.execute(
+            """
                     SELECT COUNT(*)
                     FROM research.diagnoses d
                     JOIN research.cases c ON c.case_id = d.case_id
@@ -436,30 +379,28 @@ def main():
                     WHERE s.source = 'GDC'
                       AND s.accession = %s
                     """,
-                    (PROJECT_ID,),
-                )
+            (PROJECT_ID,),
+        )
 
-                actual = cursor.fetchone()[0]
+        actual = cursor.fetchone()[0]
 
-                print("\n=== DATABASE TRANSACTION CHECK ===")
-                print(f"Expected diagnoses: {EXPECTED_DIAGNOSES}")
-                print(f"Processed diagnoses: {imported}")
-                print(f"Database diagnoses: {actual}")
+        print("\n=== DATABASE TRANSACTION CHECK ===")
+        print(f"Expected diagnoses: {EXPECTED_DIAGNOSES}")
+        print(f"Processed diagnoses: {imported}")
+        print(f"Database diagnoses: {actual}")
 
-                if imported != EXPECTED_DIAGNOSES:
-                    raise RuntimeError(
-                        f"Expected {EXPECTED_DIAGNOSES} processed diagnoses, "
-                        f"found {imported}"
-                    )
+        if imported != EXPECTED_DIAGNOSES:
+            raise RuntimeError(
+                f"Expected {EXPECTED_DIAGNOSES} processed diagnoses, found {imported}"
+            )
 
-                if actual != EXPECTED_DIAGNOSES:
-                    raise RuntimeError(
-                        f"Expected {EXPECTED_DIAGNOSES} database diagnoses, "
-                        f"found {actual}"
-                    )
+        if actual != EXPECTED_DIAGNOSES:
+            raise RuntimeError(
+                f"Expected {EXPECTED_DIAGNOSES} database diagnoses, found {actual}"
+            )
 
-                cursor.execute(
-                    """
+        cursor.execute(
+            """
                     SELECT COUNT(*)
                     FROM research.diagnoses d
                     JOIN research.cases c ON c.case_id = d.case_id
@@ -468,24 +409,20 @@ def main():
                       AND s.accession = %s
                       AND d.external_diagnosis_id IS NULL
                     """,
-                    (PROJECT_ID,),
-                )
+            (PROJECT_ID,),
+        )
 
-                missing_ids = cursor.fetchone()[0]
+        missing_ids = cursor.fetchone()[0]
 
-                if missing_ids:
-                    raise RuntimeError(
-                        f"Diagnoses with missing external UUID: {missing_ids}"
-                    )
+        if missing_ids:
+            raise RuntimeError(f"Diagnoses with missing external UUID: {missing_ids}")
 
-    print(
-        "\nPASS: GDC clinical diagnoses committed successfully"
-    )
+    print("\nPASS: GDC clinical diagnoses committed successfully")
 
 
 if __name__ == "__main__":
     try:
         main()
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 -- CLI boundary: report any failure and exit non-zero.
         print(f"ERROR: {error}", file=sys.stderr)
         sys.exit(1)

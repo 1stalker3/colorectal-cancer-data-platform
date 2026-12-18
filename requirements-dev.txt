@@ -1,0 +1,7 @@
+-r requirements.txt
+
+# Testing and static analysis
+pytest>=8.4,<10
+ruff>=0.14,<1
+
+pytest-cov>=6,<8

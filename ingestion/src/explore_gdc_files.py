@@ -1,22 +1,19 @@
-import requests
 import json
+
+import requests
 
 URL = "https://api.gdc.cancer.gov/files"
 
 payload = {
     "filters": {
         "op": "in",
-        "content": {
-            "field": "cases.project.project_id",
-            "value": ["TCGA-READ"]
-        }
+        "content": {"field": "cases.project.project_id", "value": ["TCGA-READ"]},
     },
     "format": "JSON",
     "size": "5",
     "fields": (
-        "file_id,file_name,data_category,data_type,"
-        "data_format,file_size,md5sum,access"
-    )
+        "file_id,file_name,data_category,data_type,data_format,file_size,md5sum,access"
+    ),
 }
 
 try:

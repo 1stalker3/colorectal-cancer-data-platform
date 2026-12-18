@@ -10,13 +10,10 @@ import psycopg
 from dotenv import load_dotenv
 from psycopg.types.json import Jsonb
 
-
 PROJECT_ID = "TCGA-READ"
 PROJECT_NAME = "Rectum Adenocarcinoma"
 
-PROJECT_URL = (
-    "https://portal.gdc.cancer.gov/projects/TCGA-READ"
-)
+PROJECT_URL = "https://portal.gdc.cancer.gov/projects/TCGA-READ"
 
 PROJECT_METADATA = {
     "project_id": "TCGA-READ",
@@ -38,18 +35,13 @@ PROJECT_METADATA = {
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 
-INPUT_FILE = (
-    ROOT_DIR
-    / "data/raw/gdc/tcga-read/files_enriched.jsonl"
-)
+INPUT_FILE = ROOT_DIR / "data/raw/gdc/tcga-read/files_enriched.jsonl"
 
 load_dotenv(dotenv_path=ROOT_DIR / ".env")
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(
-        description="Import GDC TCGA-READ catalog."
-    )
+    parser = argparse.ArgumentParser(description="Import GDC TCGA-READ catalog.")
 
     parser.add_argument(
         "--database",
@@ -78,21 +70,13 @@ def validate_record(record, line_number):
         "md5sum",
     ]
 
-    missing = [
-        field
-        for field in required_fields
-        if record.get(field) is None
-    ]
+    missing = [field for field in required_fields if record.get(field) is None]
 
     if missing:
-        raise ValueError(
-            f"Line {line_number}: missing fields: {missing}"
-        )
+        raise ValueError(f"Line {line_number}: missing fields: {missing}")
 
     if not isinstance(record.get("cases"), list):
-        raise ValueError(
-            f"Line {line_number}: cases must be a list"
-        )
+        raise TypeError(f"Line {line_number}: cases must be a list")
 
 
 def inspect_catalog():
@@ -113,9 +97,7 @@ def inspect_catalog():
             file_id = record["file_id"]
 
             if file_id in file_ids:
-                raise ValueError(
-                    f"Duplicate file UUID: {file_id}"
-                )
+                raise ValueError(f"Duplicate file UUID: {file_id}")
 
             file_ids.add(file_id)
             total_files += 1
@@ -124,9 +106,7 @@ def inspect_catalog():
                 case_id = case.get("case_id")
 
                 if not case_id:
-                    raise ValueError(
-                        f"Missing case UUID at line {line_number}"
-                    )
+                    raise ValueError(f"Missing case UUID at line {line_number}")
 
                 case_ids.add(case_id)
 
@@ -134,9 +114,7 @@ def inspect_catalog():
                     sample_id = sample.get("sample_id")
 
                     if not sample_id:
-                        raise ValueError(
-                            f"Missing sample UUID at line {line_number}"
-                        )
+                        raise ValueError(f"Missing sample UUID at line {line_number}")
 
                     sample_ids.add(sample_id)
 
@@ -145,9 +123,7 @@ def inspect_catalog():
     print(f"Cases: {len(case_ids)}")
     print(f"Samples: {len(sample_ids)}")
 
-    if (total_files, len(case_ids), len(sample_ids)) != (
-        10387, 172, 545
-    ):
+    if (total_files, len(case_ids), len(sample_ids)) != (10387, 172, 545):
         raise ValueError("Unexpected catalog statistics")
 
     print("PASS: catalog validation completed")
@@ -159,15 +135,10 @@ def get_connection(database):
         "POSTGRES_PASSWORD",
     ]
 
-    missing = [
-        key for key in required_env
-        if not os.getenv(key)
-    ]
+    missing = [key for key in required_env if not os.getenv(key)]
 
     if missing:
-        raise RuntimeError(
-            f"Missing environment variables: {missing}"
-        )
+        raise RuntimeError(f"Missing environment variables: {missing}")
 
     return psycopg.connect(
         host="127.0.0.1",
@@ -249,8 +220,7 @@ def import_cases(cursor, study_id):
 
                     if previous["submitter_id"] != submitter_id:
                         raise ValueError(
-                            "Conflicting case submitter_id: "
-                            f"{external_case_id}"
+                            f"Conflicting case submitter_id: {external_case_id}"
                         )
                 else:
                     cases[external_case_id] = {
@@ -293,7 +263,6 @@ def import_cases(cursor, study_id):
     return imported
 
 
-
 def import_samples(cursor, study_id):
     samples = {}
 
@@ -307,8 +276,7 @@ def import_samples(cursor, study_id):
     )
 
     case_id_map = {
-        str(external_id): internal_id
-        for external_id, internal_id in cursor.fetchall()
+        str(external_id): internal_id for external_id, internal_id in cursor.fetchall()
     }
 
     with INPUT_FILE.open("r", encoding="utf-8") as file:
@@ -329,14 +297,10 @@ def import_samples(cursor, study_id):
                     }
 
                     if not data["submitter_id"] or not data["sample_type"]:
-                        raise ValueError(
-                            f"Incomplete sample metadata: {sample_id}"
-                        )
+                        raise ValueError(f"Incomplete sample metadata: {sample_id}")
 
                     if sample_id in samples and samples[sample_id] != data:
-                        raise ValueError(
-                            f"Conflicting sample metadata: {sample_id}"
-                        )
+                        raise ValueError(f"Conflicting sample metadata: {sample_id}")
 
                     samples[sample_id] = data
 
@@ -346,9 +310,7 @@ def import_samples(cursor, study_id):
         external_case_id = sample["case_external_id"]
 
         if external_case_id not in case_id_map:
-            raise ValueError(
-                f"Case not found for sample: {external_sample_id}"
-            )
+            raise ValueError(f"Case not found for sample: {external_sample_id}")
 
         metadata = {
             "submitter_id": sample["submitter_id"],
@@ -405,8 +367,7 @@ def import_files(cursor, study_id):
     )
 
     case_id_map = {
-        str(external_id): internal_id
-        for external_id, internal_id in cursor.fetchall()
+        str(external_id): internal_id for external_id, internal_id in cursor.fetchall()
     }
 
     cursor.execute(
@@ -420,8 +381,7 @@ def import_files(cursor, study_id):
     )
 
     sample_id_map = {
-        str(external_id): internal_id
-        for external_id, internal_id in cursor.fetchall()
+        str(external_id): internal_id for external_id, internal_id in cursor.fetchall()
     }
 
     imported_files = 0
@@ -436,14 +396,13 @@ def import_files(cursor, study_id):
             external_file_id = record["file_id"]
 
             if record.get("id") != external_file_id:
-                raise ValueError(
-                    f"File ID mismatch at line {line_number}"
-                )
+                raise ValueError(f"File ID mismatch at line {line_number}")
 
             metadata = {
                 key: value
                 for key, value in record.items()
-                if key not in {
+                if key
+                not in {
                     "id",
                     "file_id",
                     "file_name",
@@ -498,9 +457,7 @@ def import_files(cursor, study_id):
                 external_case_id = case["case_id"]
 
                 if external_case_id not in case_id_map:
-                    raise ValueError(
-                        f"Unknown case UUID: {external_case_id}"
-                    )
+                    raise ValueError(f"Unknown case UUID: {external_case_id}")
 
                 cursor.execute(
                     """
@@ -523,9 +480,7 @@ def import_files(cursor, study_id):
                     external_sample_id = sample["sample_id"]
 
                     if external_sample_id not in sample_id_map:
-                        raise ValueError(
-                            f"Unknown sample UUID: {external_sample_id}"
-                        )
+                        raise ValueError(f"Unknown sample UUID: {external_sample_id}")
 
                     cursor.execute(
                         """
@@ -564,99 +519,98 @@ def main():
     print("=== GDC STUDY, CASE, SAMPLE AND FILE IMPORT ===")
     print(f"Target database: {args.database}")
 
-    with get_connection(args.database) as conn:
-        with conn.transaction():
-            with conn.cursor() as cursor:
-                study_id = import_study(cursor)
-                cases_count = import_cases(cursor, study_id)
-                samples_count = import_samples(cursor, study_id)
+    with (
+        get_connection(args.database) as conn,
+        conn.transaction(),
+        conn.cursor() as cursor,
+    ):
+        study_id = import_study(cursor)
+        cases_count = import_cases(cursor, study_id)
+        samples_count = import_samples(cursor, study_id)
 
-                (
-                    files_count,
-                    file_cases_count,
-                    file_samples_count,
-                ) = import_files(cursor, study_id)
+        (
+            files_count,
+            file_cases_count,
+            file_samples_count,
+        ) = import_files(cursor, study_id)
 
-                checks = {
-                    "studies": (
-                        "SELECT COUNT(*) FROM research.studies "
-                        "WHERE study_id = %s",
-                        (study_id,),
-                        1,
-                    ),
-                    "cases": (
-                        "SELECT COUNT(*) FROM research.cases "
-                        "WHERE study_id = %s",
-                        (study_id,),
-                        cases_count,
-                    ),
-                    "samples": (
-                        """
+        checks = {
+            "studies": (
+                ("SELECT COUNT(*) FROM research.studies WHERE study_id = %s"),
+                (study_id,),
+                1,
+            ),
+            "cases": (
+                ("SELECT COUNT(*) FROM research.cases WHERE study_id = %s"),
+                (study_id,),
+                cases_count,
+            ),
+            "samples": (
+                """
                         SELECT COUNT(*)
                         FROM research.samples s
                         JOIN research.cases c ON c.case_id = s.case_id
                         WHERE c.study_id = %s
                         """,
-                        (study_id,),
-                        samples_count,
-                    ),
-                    "files": (
-                        """
+                (study_id,),
+                samples_count,
+            ),
+            "files": (
+                """
                         SELECT COUNT(DISTINCT f.file_id)
                         FROM research.files f
                         JOIN research.file_cases fc ON fc.file_id = f.file_id
                         JOIN research.cases c ON c.case_id = fc.case_id
                         WHERE c.study_id = %s
                         """,
-                        (study_id,),
-                        files_count,
-                    ),
-                    "file_cases": (
-                        """
+                (study_id,),
+                files_count,
+            ),
+            "file_cases": (
+                """
                         SELECT COUNT(*)
                         FROM research.file_cases fc
                         JOIN research.cases c ON c.case_id = fc.case_id
                         WHERE c.study_id = %s
                         """,
-                        (study_id,),
-                        file_cases_count,
-                    ),
-                    "file_samples": (
-                        """
+                (study_id,),
+                file_cases_count,
+            ),
+            "file_samples": (
+                """
                         SELECT COUNT(*)
                         FROM research.file_samples fs
                         JOIN research.samples s ON s.sample_id = fs.sample_id
                         JOIN research.cases c ON c.case_id = s.case_id
                         WHERE c.study_id = %s
                         """,
-                        (study_id,),
-                        file_samples_count,
-                    ),
-                }
+                (study_id,),
+                file_samples_count,
+            ),
+        }
 
-                print("\n=== DATABASE TRANSACTION CHECK ===")
+        print("\n=== DATABASE TRANSACTION CHECK ===")
 
-                for table_name, (query, params, expected) in checks.items():
-                    cursor.execute(query, params)
-                    actual = cursor.fetchone()[0]
+        for table_name, (query, params, expected) in checks.items():
+            cursor.execute(query, params)
+            actual = cursor.fetchone()[0]
 
-                    print(
-                        f"{table_name}: "
-                        f"expected={expected}, actual={actual}"
-                    )
+            print(f"{table_name}: expected={expected}, actual={actual}")
 
-                    if actual != expected:
-                        raise RuntimeError(
-                            f"{table_name} count mismatch: "
-                            f"expected {expected}, found {actual}"
-                        )
+            if actual != expected:
+                raise RuntimeError(
+                    f"{table_name} count mismatch: expected {expected}, found {actual}"
+                )
 
-    print("\nPASS: GDC study, cases, samples, files and relationships committed successfully")
+    print(
+        "\nPASS: GDC study, cases, samples, files and relationships "
+        "committed successfully"
+    )
 
 
 if __name__ == "__main__":
     try:
         main()
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 -- CLI boundary: report any failure and exit non-zero.
         print(f"ERROR: {error}", file=sys.stderr)
         sys.exit(1)

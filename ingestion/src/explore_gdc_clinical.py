@@ -10,17 +10,11 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-
 ROOT_DIR = Path(__file__).resolve().parents[2]
 
 OUTPUT_DIR = ROOT_DIR / "data" / "raw" / "gdc" / "tcga-read"
 OUTPUT_FILE = OUTPUT_DIR / "clinical_cases.jsonl"
-SUMMARY_FILE = (
-    ROOT_DIR
-    / "data"
-    / "metadata"
-    / "gdc_tcga_read_clinical_audit.json"
-)
+SUMMARY_FILE = ROOT_DIR / "data" / "metadata" / "gdc_tcga_read_clinical_audit.json"
 
 API_URL = "https://api.gdc.cancer.gov/cases"
 PROJECT_ID = "TCGA-READ"
@@ -111,14 +105,9 @@ def fetch_cases(session):
 
         all_cases.extend(hits)
 
-        print(
-            f"Retrieved: {len(all_cases)} / "
-            f"{pagination.get('total', '?')}"
-        )
+        print(f"Retrieved: {len(all_cases)} / {pagination.get('total', '?')}")
 
-        if not hits or len(all_cases) >= pagination.get(
-            "total", len(all_cases)
-        ):
+        if not hits or len(all_cases) >= pagination.get("total", len(all_cases)):
             break
 
         offset += len(hits)
@@ -195,18 +184,14 @@ def audit_cases(cases):
             if value is None or value == "":
                 missing[field] += 1
 
-        distributions["primary_site"][
-            value_or_missing(case.get("primary_site"))
-        ] += 1
+        distributions["primary_site"][value_or_missing(case.get("primary_site"))] += 1
 
         for field in [
             "sex_at_birth",
             "vital_status",
             "age_at_index",
         ]:
-            distributions[field][
-                value_or_missing(demographic.get(field))
-            ] += 1
+            distributions[field][value_or_missing(demographic.get(field))] += 1
 
         for diagnosis in diagnoses:
             summary["diagnosis_records"] += 1
@@ -234,8 +219,7 @@ def audit_cases(cases):
     summary["missing_fields"] = dict(missing)
 
     summary["distributions"] = {
-        name: dict(counter.most_common())
-        for name, counter in distributions.items()
+        name: dict(counter.most_common()) for name, counter in distributions.items()
     }
 
     return summary
@@ -262,11 +246,7 @@ def main():
         print("ERROR: GDC returned zero cases.")
         sys.exit(1)
 
-    case_ids = [
-        case.get("case_id")
-        for case in cases
-        if case.get("case_id")
-    ]
+    case_ids = [case.get("case_id") for case in cases if case.get("case_id")]
 
     if len(case_ids) != len(set(case_ids)):
         print("ERROR: Duplicate case UUIDs detected.")
@@ -274,9 +254,7 @@ def main():
 
     with OUTPUT_FILE.open("w", encoding="utf-8") as file:
         for case in cases:
-            file.write(
-                json.dumps(case, ensure_ascii=False) + "\n"
-            )
+            file.write(json.dumps(case, ensure_ascii=False) + "\n")
 
     summary = audit_cases(cases)
 

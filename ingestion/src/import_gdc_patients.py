@@ -11,13 +11,9 @@ import psycopg
 from dotenv import load_dotenv
 from psycopg.types.json import Jsonb
 
-
 ROOT_DIR = Path(__file__).resolve().parents[2]
 
-INPUT_FILE = (
-    ROOT_DIR
-    / "data/raw/gdc/tcga-read/clinical_cases.jsonl"
-)
+INPUT_FILE = ROOT_DIR / "data/raw/gdc/tcga-read/clinical_cases.jsonl"
 
 PROJECT_ID = "TCGA-READ"
 EXPECTED_CASES = 172
@@ -54,72 +50,49 @@ def validate_demographic(record, line_number):
     demographic = record.get("demographic")
 
     if not case_id or not case_submitter_id:
-        raise ValueError(
-            f"{context}: missing case_id or submitter_id"
-        )
+        raise ValueError(f"{context}: missing case_id or submitter_id")
 
     try:
         external_case_id = str(uuid.UUID(case_id))
     except (ValueError, TypeError):
-        raise ValueError(
-            f"{context}: invalid case UUID"
-        )
+        raise ValueError(f"{context}: invalid case UUID") from None
 
     if not isinstance(demographic, dict):
-        raise ValueError(
-            f"{context}: demographic must be an object"
-        )
+        raise TypeError(f"{context}: demographic must be an object")
 
     demographic_submitter_id = demographic.get("submitter_id")
 
-    expected_demographic_id = (
-        f"{case_submitter_id}_demographic"
-    )
+    expected_demographic_id = f"{case_submitter_id}_demographic"
 
     if demographic_submitter_id != expected_demographic_id:
-        raise ValueError(
-            f"{context}: demographic submitter_id mismatch"
-        )
+        raise ValueError(f"{context}: demographic submitter_id mismatch")
 
     demographic_id = demographic.get("demographic_id")
 
     if not demographic_id:
-        raise ValueError(
-            f"{context}: missing demographic_id"
-        )
+        raise ValueError(f"{context}: missing demographic_id")
 
     try:
         uuid.UUID(demographic_id)
     except (ValueError, TypeError):
-        raise ValueError(
-            f"{context}: invalid demographic UUID"
-        )
+        raise ValueError(f"{context}: invalid demographic UUID") from None
 
     sex = demographic.get("sex_at_birth")
 
     if not isinstance(sex, str) or not sex:
-        raise ValueError(
-            f"{context}: invalid sex_at_birth"
-        )
+        raise ValueError(f"{context}: invalid sex_at_birth")
 
     vital_status = demographic.get("vital_status")
 
     if not isinstance(vital_status, str) or not vital_status:
-        raise ValueError(
-            f"{context}: invalid vital_status"
-        )
+        raise ValueError(f"{context}: invalid vital_status")
 
     age = demographic.get("age_at_index")
 
-    if age is not None:
-        if (
-            not isinstance(age, int)
-            or isinstance(age, bool)
-            or not 0 <= age <= 120
-        ):
-            raise ValueError(
-                f"{context}: invalid age_at_index"
-            )
+    if age is not None and (
+        not isinstance(age, int) or isinstance(age, bool) or not 0 <= age <= 120
+    ):
+        raise ValueError(f"{context}: invalid age_at_index")
 
     return external_case_id, case_submitter_id, demographic
 
@@ -136,19 +109,16 @@ def inspect_data():
         for line_number, line in enumerate(file, start=1):
             record = json.loads(line)
 
-            external_case_id, patient_id, demographic = (
-                validate_demographic(record, line_number)
+            external_case_id, patient_id, demographic = validate_demographic(
+                record, line_number
             )
 
             if external_case_id in cases:
-                raise ValueError(
-                    f"Line {line_number}: duplicate case UUID"
-                )
+                raise ValueError(f"Line {line_number}: duplicate case UUID")
 
             if patient_id in patients:
                 raise ValueError(
-                    f"Line {line_number}: duplicate patient ID "
-                    f"{patient_id}"
+                    f"Line {line_number}: duplicate patient ID {patient_id}"
                 )
 
             cases.add(external_case_id)
@@ -163,14 +133,11 @@ def inspect_data():
     print(f"Missing age_at_index: {missing_age}")
 
     if len(cases) != EXPECTED_CASES:
-        raise ValueError(
-            f"Expected {EXPECTED_CASES} cases, found {len(cases)}"
-        )
+        raise ValueError(f"Expected {EXPECTED_CASES} cases, found {len(cases)}")
 
     if len(patients) != EXPECTED_PATIENTS:
         raise ValueError(
-            f"Expected {EXPECTED_PATIENTS} patients, "
-            f"found {len(patients)}"
+            f"Expected {EXPECTED_PATIENTS} patients, found {len(patients)}"
         )
 
     print("PASS: patient demographic validation completed")
@@ -182,15 +149,10 @@ def get_connection(database):
         "POSTGRES_PASSWORD",
     ]
 
-    missing = [
-        key for key in required_env
-        if not os.getenv(key)
-    ]
+    missing = [key for key in required_env if not os.getenv(key)]
 
     if missing:
-        raise RuntimeError(
-            f"Missing environment variables: {missing}"
-        )
+        raise RuntimeError(f"Missing environment variables: {missing}")
 
     return psycopg.connect(
         host="127.0.0.1",
@@ -208,8 +170,8 @@ def load_patients():
         for line_number, line in enumerate(file, start=1):
             record = json.loads(line)
 
-            external_case_id, external_patient_id, demographic = (
-                validate_demographic(record, line_number)
+            external_case_id, external_patient_id, demographic = validate_demographic(
+                record, line_number
             )
 
             patients[external_patient_id] = {
@@ -236,9 +198,7 @@ def import_patients(cursor, patients):
     study_rows = cursor.fetchall()
 
     if len(study_rows) != 1:
-        raise RuntimeError(
-            f"Expected one GDC study, found {len(study_rows)}"
-        )
+        raise RuntimeError(f"Expected one GDC study, found {len(study_rows)}")
 
     study_id = study_rows[0][0]
 
@@ -263,8 +223,7 @@ def import_patients(cursor, patients):
 
     if len(case_map) != EXPECTED_CASES:
         raise RuntimeError(
-            f"Expected {EXPECTED_CASES} database cases, "
-            f"found {len(case_map)}"
+            f"Expected {EXPECTED_CASES} database cases, found {len(case_map)}"
         )
 
     patient_map = {}
@@ -274,16 +233,13 @@ def import_patients(cursor, patients):
         external_case_id = patient["external_case_id"]
 
         if external_case_id not in case_map:
-            raise ValueError(
-                f"Case UUID not found in database: {external_case_id}"
-            )
+            raise ValueError(f"Case UUID not found in database: {external_case_id}")
 
         case = case_map[external_case_id]
 
         if case["submitter_id"] != external_patient_id:
             raise ValueError(
-                "Database case submitter_id mismatch: "
-                f"{external_patient_id}"
+                f"Database case submitter_id mismatch: {external_patient_id}"
             )
 
         cursor.execute(
@@ -320,8 +276,7 @@ def import_patients(cursor, patients):
 
     if imported != EXPECTED_PATIENTS:
         raise RuntimeError(
-            f"Expected {EXPECTED_PATIENTS} patients processed, "
-            f"found {imported}"
+            f"Expected {EXPECTED_PATIENTS} patients processed, found {imported}"
         )
 
     for external_case_id, internal_patient_id in patient_map.items():
@@ -337,9 +292,7 @@ def import_patients(cursor, patients):
         )
 
         if cursor.rowcount != 1:
-            raise RuntimeError(
-                f"Expected one updated case, got {cursor.rowcount}"
-            )
+            raise RuntimeError(f"Expected one updated case, got {cursor.rowcount}")
 
     print(f"Patients processed: {imported}")
     print(f"Case relationships updated: {len(patient_map)}")
@@ -435,20 +388,20 @@ def main():
 
     patients = load_patients()
 
-    with get_connection(args.database) as conn:
-        with conn.transaction():
-            with conn.cursor() as cursor:
-                import_patients(cursor, patients)
-                verify_import(cursor)
+    with (
+        get_connection(args.database) as conn,
+        conn.transaction(),
+        conn.cursor() as cursor,
+    ):
+        import_patients(cursor, patients)
+        verify_import(cursor)
 
-    print(
-        "\nPASS: GDC patient demographics committed successfully"
-    )
+    print("\nPASS: GDC patient demographics committed successfully")
 
 
 if __name__ == "__main__":
     try:
         main()
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 -- CLI boundary: report any failure and exit non-zero.
         print(f"ERROR: {error}", file=sys.stderr)
         sys.exit(1)

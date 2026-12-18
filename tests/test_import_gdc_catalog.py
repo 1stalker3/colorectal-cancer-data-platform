@@ -328,7 +328,7 @@ def test_inspect_catalog_rejects_duplicate_file_uuid(monkeypatch, tmp_path):
 
     input_file = tmp_path / "duplicate.jsonl"
     record = {
-        "file_id": "duplicate-uuid",
+        "file_id": "00000000-0000-4000-8000-000000000001",
         "file_name": "sample.txt",
         "file_size": 1024,
         "md5sum": "0123456789abcdef0123456789abcdef",
@@ -358,7 +358,7 @@ def test_inspect_catalog_rejects_missing_case_uuid(monkeypatch, tmp_path):
 
     input_file = tmp_path / "missing_case.jsonl"
     record = {
-        "file_id": "file-uuid",
+        "file_id": "00000000-0000-4000-8000-000000000002",
         "file_name": "sample.txt",
         "file_size": 1024,
         "md5sum": "0123456789abcdef0123456789abcdef",
@@ -383,7 +383,7 @@ def test_inspect_catalog_rejects_missing_sample_uuid(monkeypatch, tmp_path):
 
     input_file = tmp_path / "missing_sample.jsonl"
     record = {
-        "file_id": "file-uuid",
+        "file_id": "00000000-0000-4000-8000-000000000003",
         "file_name": "sample.txt",
         "file_size": 1024,
         "md5sum": "0123456789abcdef0123456789abcdef",
@@ -393,7 +393,7 @@ def test_inspect_catalog_rejects_missing_sample_uuid(monkeypatch, tmp_path):
         "data_type": "Clinical Supplement",
         "cases": [
             {
-                "case_id": "case-uuid",
+                "case_id": "00000000-0000-4000-8000-000000000004",
                 "samples": [{}],
             }
         ],
@@ -413,7 +413,7 @@ def test_inspect_catalog_rejects_unexpected_statistics(monkeypatch, tmp_path):
 
     input_file = tmp_path / "unexpected_statistics.jsonl"
     record = {
-        "file_id": "file-uuid",
+        "file_id": "00000000-0000-4000-8000-000000000005",
         "file_name": "sample.txt",
         "file_size": 1024,
         "md5sum": "0123456789abcdef0123456789abcdef",
@@ -433,6 +433,7 @@ def test_inspect_catalog_rejects_unexpected_statistics(monkeypatch, tmp_path):
 
 def test_inspect_catalog_accepts_expected_statistics(monkeypatch, tmp_path, capsys):
     import json
+    import uuid
 
     from ingestion.src import import_gdc_catalog as catalog
 
@@ -440,9 +441,16 @@ def test_inspect_catalog_accepts_expected_statistics(monkeypatch, tmp_path, caps
 
     cases = [
         {
-            "case_id": f"case-{index}",
+            "case_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"case-{index}")),
             "samples": (
-                [{"sample_id": f"sample-{sample_index}"} for sample_index in range(545)]
+                [
+                    {
+                        "sample_id": str(
+                            uuid.uuid5(uuid.NAMESPACE_URL, f"sample-{sample_index}")
+                        )
+                    }
+                    for sample_index in range(545)
+                ]
                 if index == 0
                 else []
             ),
@@ -453,7 +461,7 @@ def test_inspect_catalog_accepts_expected_statistics(monkeypatch, tmp_path, caps
     with input_file.open("w", encoding="utf-8") as file:
         for index in range(10387):
             record = {
-                "file_id": f"file-{index}",
+                "file_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"file-{index}")),
                 "file_name": f"sample-{index}.txt",
                 "file_size": 1024,
                 "md5sum": "0123456789abcdef0123456789abcdef",
@@ -467,6 +475,46 @@ def test_inspect_catalog_accepts_expected_statistics(monkeypatch, tmp_path, caps
 
     monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
 
+    manifest_file = tmp_path / "manifest_enriched.json"
+    manifest = {
+        "project_id": "TCGA-READ",
+        "api_endpoint": "https://api.gdc.cancer.gov/files",
+        "total_files_reported_by_gdc": 10387,
+        "files_processed": 10387,
+        "unique_file_ids": 10387,
+        "page_size": 1000,
+        "fields": [
+            "file_id",
+            "file_name",
+            "data_category",
+            "data_type",
+            "data_format",
+            "access",
+            "file_size",
+            "md5sum",
+            "state",
+            "experimental_strategy",
+            "platform",
+            "cases.case_id",
+            "cases.submitter_id",
+            "cases.samples.sample_id",
+            "cases.samples.submitter_id",
+            "cases.samples.sample_type",
+            "cases.samples.tissue_type",
+            "cases.samples.tumor_descriptor",
+        ],
+        "access_levels": {"open": 10387},
+        "data_categories": {"Clinical": 10387},
+        "data_types": {"Clinical Supplement": 10387},
+        "data_formats": {"TXT": 10387},
+        "states": {"Unknown": 10387},
+        "experimental_strategies": {"Unknown": 10387},
+        "platforms": {"Unknown": 10387},
+        "output_file": "data/raw/gdc/tcga-read/files_enriched.jsonl",
+    }
+    manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(catalog, "MANIFEST_FILE", manifest_file)
+
     catalog.inspect_catalog()
 
     output = capsys.readouterr().out
@@ -474,7 +522,7 @@ def test_inspect_catalog_accepts_expected_statistics(monkeypatch, tmp_path, caps
     assert "Files: 10387" in output
     assert "Cases: 172" in output
     assert "Samples: 545" in output
-    assert "PASS: catalog validation completed" in output
+    assert "PASS: catalog and manifest validation completed" in output
 
 
 def test_cli_reports_error_and_exits_with_status_one(monkeypatch, capsys):
@@ -938,6 +986,161 @@ def test_import_files_inserts_file_and_relationships(tmp_path, monkeypatch):
     assert sample_params == (301, 201)
 
 
+def test_import_files_inserts_multiple_case_and_sample_relationships(
+    tmp_path, monkeypatch
+):
+    import json
+    from unittest.mock import MagicMock
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    record = valid_record()
+    record["id"] = record["file_id"]
+    record["cases"] = [
+        {
+            "case_id": "case-uuid-1",
+            "submitter_id": "TCGA-CASE-001",
+            "samples": [
+                {
+                    "sample_id": "sample-uuid-1",
+                    "submitter_id": "TCGA-SAMPLE-001",
+                    "sample_type": "Primary Tumor",
+                },
+                {
+                    "sample_id": "sample-uuid-2",
+                    "submitter_id": "TCGA-SAMPLE-002",
+                    "sample_type": "Solid Tissue Normal",
+                },
+            ],
+        },
+        {
+            "case_id": "case-uuid-2",
+            "submitter_id": "TCGA-CASE-002",
+            "samples": [
+                {
+                    "sample_id": "sample-uuid-3",
+                    "submitter_id": "TCGA-SAMPLE-003",
+                    "sample_type": "Primary Tumor",
+                }
+            ],
+        },
+    ]
+
+    input_file = tmp_path / "files_enriched.jsonl"
+    input_file.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
+
+    cursor = MagicMock()
+    cursor.fetchall.side_effect = [
+        [
+            ("case-uuid-1", 101),
+            ("case-uuid-2", 102),
+        ],
+        [
+            ("sample-uuid-1", 201),
+            ("sample-uuid-2", 202),
+            ("sample-uuid-3", 203),
+        ],
+    ]
+    cursor.fetchone.return_value = (301,)
+
+    result = catalog.import_files(cursor, 10)
+
+    assert result == (1, 2, 3)
+    assert cursor.execute.call_count == 8
+
+    case_links = [
+        call.args[1]
+        for call in cursor.execute.call_args_list
+        if "INSERT INTO research.file_cases" in call.args[0]
+    ]
+    sample_links = [
+        call.args[1]
+        for call in cursor.execute.call_args_list
+        if "INSERT INTO research.file_samples" in call.args[0]
+    ]
+
+    assert case_links == [
+        (301, 101),
+        (301, 102),
+    ]
+    assert sample_links == [
+        (301, 201),
+        (301, 202),
+        (301, 203),
+    ]
+
+
+def test_import_files_is_idempotent_on_repeated_import(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import MagicMock
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    record = valid_record()
+    record["id"] = record["file_id"]
+    record["cases"] = [
+        {
+            "case_id": "case-uuid-1",
+            "submitter_id": "TCGA-CASE-001",
+            "samples": [
+                {
+                    "sample_id": "sample-uuid-1",
+                    "submitter_id": "TCGA-SAMPLE-001",
+                    "sample_type": "Primary Tumor",
+                }
+            ],
+        }
+    ]
+
+    input_file = tmp_path / "files_enriched.jsonl"
+    input_file.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
+
+    cursor = MagicMock()
+    cursor.fetchall.side_effect = [
+        [("case-uuid-1", 101)],
+        [("sample-uuid-1", 201)],
+        [("case-uuid-1", 101)],
+        [("sample-uuid-1", 201)],
+    ]
+    cursor.fetchone.side_effect = [(301,), (301,)]
+
+    first_result = catalog.import_files(cursor, 10)
+    second_result = catalog.import_files(cursor, 10)
+
+    assert first_result == (1, 1, 1)
+    assert second_result == (1, 1, 1)
+    assert cursor.execute.call_count == 10
+
+    calls = cursor.execute.call_args_list
+
+    file_queries = [
+        call.args[0] for call in calls if "INSERT INTO research.files" in call.args[0]
+    ]
+    case_queries = [
+        call.args[0]
+        for call in calls
+        if "INSERT INTO research.file_cases" in call.args[0]
+    ]
+    sample_queries = [
+        call.args[0]
+        for call in calls
+        if "INSERT INTO research.file_samples" in call.args[0]
+    ]
+
+    assert len(file_queries) == 2
+    assert len(case_queries) == 2
+    assert len(sample_queries) == 2
+
+    assert all("ON CONFLICT (external_file_id)" in q for q in file_queries)
+    assert all("DO UPDATE SET" in q for q in file_queries)
+    assert all("ON CONFLICT (file_id, case_id) DO NOTHING" in q for q in case_queries)
+    assert all(
+        "ON CONFLICT (file_id, sample_id) DO NOTHING" in q for q in sample_queries
+    )
+
+
 def test_import_files_rejects_file_id_mismatch(tmp_path, monkeypatch):
     import json
     from unittest.mock import MagicMock
@@ -955,7 +1158,7 @@ def test_import_files_rejects_file_id_mismatch(tmp_path, monkeypatch):
     cursor = MagicMock()
     cursor.fetchall.side_effect = [[], []]
 
-    with pytest.raises(ValueError, match="File ID mismatch at line 1"):
+    with pytest.raises(ValueError, match="id does not match file_id"):
         catalog.import_files(cursor, 10)
 
     assert cursor.execute.call_count == 2
@@ -1034,3 +1237,118 @@ def test_import_files_rejects_unknown_sample_uuid(tmp_path, monkeypatch):
         catalog.import_files(cursor, 10)
 
     assert cursor.execute.call_count == 4
+
+
+def _valid_manifest_fixture(tmp_path, monkeypatch):
+    import json
+    from collections import Counter
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    required_fields = [
+        "file_id",
+        "file_name",
+        "data_category",
+        "data_type",
+        "data_format",
+        "access",
+        "file_size",
+        "md5sum",
+        "state",
+        "experimental_strategy",
+        "platform",
+        "cases.case_id",
+        "cases.submitter_id",
+        "cases.samples.sample_id",
+        "cases.samples.submitter_id",
+        "cases.samples.sample_type",
+        "cases.samples.tissue_type",
+        "cases.samples.tumor_descriptor",
+    ]
+
+    manifest = {
+        "project_id": "TCGA-READ",
+        "api_endpoint": "https://api.gdc.cancer.gov/files",
+        "total_files_reported_by_gdc": 2,
+        "files_processed": 2,
+        "unique_file_ids": 2,
+        "page_size": 1000,
+        "fields": required_fields,
+        "access_levels": {"Unknown": 2},
+        "data_categories": {"Unknown": 2},
+        "data_types": {"Unknown": 2},
+        "data_formats": {"Unknown": 2},
+        "states": {"Unknown": 2},
+        "experimental_strategies": {"Unknown": 2},
+        "platforms": {"Unknown": 2},
+        "output_file": "data/raw/gdc/tcga-read/files_enriched.jsonl",
+    }
+
+    counters = {
+        name: Counter({"Unknown": 2})
+        for name in (
+            "access",
+            "data_category",
+            "data_type",
+            "data_format",
+            "state",
+            "experimental_strategy",
+            "platform",
+        )
+    }
+
+    manifest_file = tmp_path / "manifest_enriched.json"
+    manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(catalog, "MANIFEST_FILE", manifest_file)
+
+    return catalog, manifest, counters, manifest_file
+
+
+def test_validate_manifest_accepts_consistent_manifest(tmp_path, monkeypatch):
+    catalog, _, counters, _ = _valid_manifest_fixture(tmp_path, monkeypatch)
+
+    catalog.validate_manifest(2, counters)
+
+
+def test_validate_manifest_rejects_wrong_project(tmp_path, monkeypatch):
+    catalog, manifest, counters, manifest_file = _valid_manifest_fixture(
+        tmp_path, monkeypatch
+    )
+    manifest["project_id"] = "TCGA-COAD"
+    manifest_file.write_text(__import__("json").dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Manifest project mismatch"):
+        catalog.validate_manifest(2, counters)
+
+
+def test_validate_manifest_rejects_file_count_mismatch(tmp_path, monkeypatch):
+    catalog, manifest, counters, manifest_file = _valid_manifest_fixture(
+        tmp_path, monkeypatch
+    )
+    manifest["files_processed"] = 1
+    manifest_file.write_text(__import__("json").dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="files_processed mismatch"):
+        catalog.validate_manifest(2, counters)
+
+
+def test_validate_manifest_rejects_missing_required_field(tmp_path, monkeypatch):
+    catalog, manifest, counters, manifest_file = _valid_manifest_fixture(
+        tmp_path, monkeypatch
+    )
+    manifest["fields"].remove("cases.samples.sample_id")
+    manifest_file.write_text(__import__("json").dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Manifest is missing requested fields"):
+        catalog.validate_manifest(2, counters)
+
+
+def test_validate_manifest_rejects_counter_mismatch(tmp_path, monkeypatch):
+    catalog, manifest, counters, manifest_file = _valid_manifest_fixture(
+        tmp_path, monkeypatch
+    )
+    manifest["access_levels"] = {"open": 2}
+    manifest_file.write_text(__import__("json").dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Manifest counter mismatch for access_levels"):
+        catalog.validate_manifest(2, counters)

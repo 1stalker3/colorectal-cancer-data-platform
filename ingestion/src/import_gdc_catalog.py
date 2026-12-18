@@ -4,6 +4,8 @@ import argparse
 import json
 import os
 import sys
+import uuid
+from collections import Counter
 from pathlib import Path
 
 import psycopg
@@ -36,6 +38,9 @@ PROJECT_METADATA = {
 ROOT_DIR = Path(__file__).resolve().parents[2]
 
 INPUT_FILE = ROOT_DIR / "data/raw/gdc/tcga-read/files_enriched.jsonl"
+MANIFEST_FILE = ROOT_DIR / "data/raw/gdc/tcga-read/manifest_enriched.json"
+
+EXPECTED_CATALOG_STATS = (10387, 172, 545)
 
 load_dotenv(dotenv_path=ROOT_DIR / ".env")
 
@@ -59,24 +64,183 @@ def parse_args():
 
 
 def validate_record(record, line_number):
-    required_fields = [
+    if not isinstance(record, dict):
+        raise TypeError(f"Line {line_number}: record must be an object")
+
+    required_string_fields = [
         "file_id",
         "file_name",
         "data_format",
         "access",
         "data_category",
         "data_type",
-        "file_size",
         "md5sum",
     ]
 
-    missing = [field for field in required_fields if record.get(field) is None]
+    missing = [
+        field
+        for field in required_string_fields + ["file_size"]
+        if record.get(field) is None
+    ]
 
     if missing:
         raise ValueError(f"Line {line_number}: missing fields: {missing}")
 
+    for field in required_string_fields:
+        value = record[field]
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"Line {line_number}: {field} must be a non-empty string")
+
+    file_size = record["file_size"]
+    if isinstance(file_size, bool) or not isinstance(file_size, int) or file_size < 0:
+        raise ValueError(
+            f"Line {line_number}: file_size must be a non-negative integer"
+        )
+
+    if "id" in record and record["id"] != record["file_id"]:
+        raise ValueError(
+            f"Line {line_number}: id does not match file_id "
+            f"({record['id']} != {record['file_id']})"
+        )
+
     if not isinstance(record.get("cases"), list):
         raise TypeError(f"Line {line_number}: cases must be a list")
+
+    for case_index, case in enumerate(record["cases"]):
+        if not isinstance(case, dict):
+            raise TypeError(
+                f"Line {line_number}: case at index {case_index} must be an object"
+            )
+
+        samples = case.get("samples", [])
+        if not isinstance(samples, list):
+            raise TypeError(
+                f"Line {line_number}: samples in case at index "
+                f"{case_index} must be a list"
+            )
+
+        for sample_index, sample in enumerate(samples):
+            if not isinstance(sample, dict):
+                raise TypeError(
+                    f"Line {line_number}: sample at index {sample_index} "
+                    f"in case {case_index} must be an object"
+                )
+
+
+def validate_manifest(total_files, counters):
+    if not MANIFEST_FILE.is_file():
+        raise FileNotFoundError(MANIFEST_FILE)
+
+    with MANIFEST_FILE.open("r", encoding="utf-8") as file:
+        manifest = json.load(file)
+
+    if not isinstance(manifest, dict):
+        raise TypeError("GDC manifest must be a JSON object")
+
+    if manifest.get("project_id") != PROJECT_ID:
+        raise ValueError(
+            f"Manifest project mismatch: expected {PROJECT_ID}, "
+            f"found {manifest.get('project_id')!r}"
+        )
+
+    if manifest.get("api_endpoint") != "https://api.gdc.cancer.gov/files":
+        raise ValueError("Manifest contains an unexpected GDC API endpoint")
+
+    count_fields = (
+        "total_files_reported_by_gdc",
+        "files_processed",
+        "unique_file_ids",
+    )
+
+    for field in count_fields:
+        value = manifest.get(field)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"Manifest field {field} must be a non-negative integer")
+        if value != total_files:
+            raise ValueError(
+                f"Manifest {field} mismatch: expected {total_files}, found {value}"
+            )
+
+    page_size = manifest.get("page_size")
+    if isinstance(page_size, bool) or not isinstance(page_size, int) or page_size <= 0:
+        raise ValueError("Manifest page_size must be a positive integer")
+
+    required_fields = {
+        "file_id",
+        "file_name",
+        "data_category",
+        "data_type",
+        "data_format",
+        "access",
+        "file_size",
+        "md5sum",
+        "state",
+        "experimental_strategy",
+        "platform",
+        "cases.case_id",
+        "cases.submitter_id",
+        "cases.samples.sample_id",
+        "cases.samples.submitter_id",
+        "cases.samples.sample_type",
+        "cases.samples.tissue_type",
+        "cases.samples.tumor_descriptor",
+    }
+
+    fields = manifest.get("fields")
+    if not isinstance(fields, list) or any(
+        not isinstance(field, str) or not field.strip() for field in fields
+    ):
+        raise ValueError("Manifest fields must be a list of non-empty strings")
+
+    missing_fields = required_fields - set(fields)
+    if missing_fields:
+        raise ValueError(
+            f"Manifest is missing requested fields: {sorted(missing_fields)}"
+        )
+
+    expected_output = "data/raw/gdc/tcga-read/files_enriched.jsonl"
+    if manifest.get("output_file") != expected_output:
+        raise ValueError(
+            f"Manifest output_file mismatch: expected {expected_output!r}, "
+            f"found {manifest.get('output_file')!r}"
+        )
+
+    manifest_counter_fields = {
+        "access_levels": "access",
+        "data_categories": "data_category",
+        "data_types": "data_type",
+        "data_formats": "data_format",
+        "states": "state",
+        "experimental_strategies": "experimental_strategy",
+        "platforms": "platform",
+    }
+
+    for manifest_field, counter_name in manifest_counter_fields.items():
+        actual = dict(counters[counter_name])
+        reported = manifest.get(manifest_field)
+
+        if not isinstance(reported, dict):
+            raise TypeError(f"Manifest field {manifest_field} must be an object")
+
+        for name, count in reported.items():
+            if (
+                not isinstance(name, str)
+                or isinstance(count, bool)
+                or not isinstance(count, int)
+                or count < 0
+            ):
+                raise ValueError(
+                    f"Manifest field {manifest_field} contains invalid counters"
+                )
+
+        if reported != actual:
+            raise ValueError(
+                f"Manifest counter mismatch for {manifest_field}: "
+                f"expected {actual}, found {reported}"
+            )
+
+        if sum(reported.values()) != total_files:
+            raise ValueError(f"Manifest counter total mismatch for {manifest_field}")
 
 
 def inspect_catalog():
@@ -85,16 +249,36 @@ def inspect_catalog():
 
     total_files = 0
     file_ids = set()
-    case_ids = set()
-    sample_ids = set()
+    case_metadata = {}
+    sample_metadata = {}
+    counters = {
+        "access": Counter(),
+        "data_category": Counter(),
+        "data_type": Counter(),
+        "data_format": Counter(),
+        "state": Counter(),
+        "experimental_strategy": Counter(),
+        "platform": Counter(),
+    }
+
+    def validate_uuid(value, field, line_number):
+        if not isinstance(value, str):
+            raise TypeError(f"Line {line_number}: {field} must be a UUID string")
+
+        try:
+            uuid.UUID(value)
+        except (ValueError, AttributeError) as error:
+            raise ValueError(
+                f"Line {line_number}: invalid {field}: {value!r}"
+            ) from error
 
     with INPUT_FILE.open("r", encoding="utf-8") as file:
         for line_number, line in enumerate(file, start=1):
             record = json.loads(line)
-
             validate_record(record, line_number)
 
             file_id = record["file_id"]
+            validate_uuid(file_id, "file_id", line_number)
 
             if file_id in file_ids:
                 raise ValueError(f"Duplicate file UUID: {file_id}")
@@ -102,13 +286,28 @@ def inspect_catalog():
             file_ids.add(file_id)
             total_files += 1
 
+            for field, counter in counters.items():
+                counter.update([record.get(field) or "Unknown"])
+
             for case in record["cases"]:
                 case_id = case.get("case_id")
 
                 if not case_id:
                     raise ValueError(f"Missing case UUID at line {line_number}")
 
-                case_ids.add(case_id)
+                validate_uuid(case_id, "case_id", line_number)
+
+                current_case_metadata = case.get("submitter_id")
+                if (
+                    case_id in case_metadata
+                    and case_metadata[case_id] != current_case_metadata
+                ):
+                    raise ValueError(
+                        f"Conflicting metadata for case UUID {case_id} "
+                        f"at line {line_number}"
+                    )
+
+                case_metadata[case_id] = current_case_metadata
 
                 for sample in case.get("samples", []):
                     sample_id = sample.get("sample_id")
@@ -116,17 +315,44 @@ def inspect_catalog():
                     if not sample_id:
                         raise ValueError(f"Missing sample UUID at line {line_number}")
 
-                    sample_ids.add(sample_id)
+                    validate_uuid(sample_id, "sample_id", line_number)
+
+                    current_sample_metadata = (
+                        case_id,
+                        sample.get("submitter_id"),
+                        sample.get("sample_type"),
+                        sample.get("tissue_type"),
+                        sample.get("tumor_descriptor"),
+                    )
+
+                    if (
+                        sample_id in sample_metadata
+                        and sample_metadata[sample_id] != current_sample_metadata
+                    ):
+                        raise ValueError(
+                            f"Conflicting metadata for sample UUID {sample_id} "
+                            f"at line {line_number}"
+                        )
+
+                    sample_metadata[sample_id] = current_sample_metadata
+
+    total_cases = len(case_metadata)
+    total_samples = len(sample_metadata)
 
     print("=== GDC CATALOG VALIDATION ===")
     print(f"Files: {total_files}")
-    print(f"Cases: {len(case_ids)}")
-    print(f"Samples: {len(sample_ids)}")
+    print(f"Cases: {total_cases}")
+    print(f"Samples: {total_samples}")
 
-    if (total_files, len(case_ids), len(sample_ids)) != (10387, 172, 545):
-        raise ValueError("Unexpected catalog statistics")
+    actual_stats = (total_files, total_cases, total_samples)
+    if actual_stats != EXPECTED_CATALOG_STATS:
+        raise ValueError(
+            f"Unexpected catalog statistics: {actual_stats} != {EXPECTED_CATALOG_STATS}"
+        )
 
-    print("PASS: catalog validation completed")
+    validate_manifest(total_files, counters)
+
+    print("PASS: catalog and manifest validation completed")
 
 
 def get_connection(database):

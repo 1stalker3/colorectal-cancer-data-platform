@@ -502,7 +502,7 @@ def test_import_files_rejects_file_id_mismatch(tmp_path, monkeypatch):
     cursor = MagicMock()
     cursor.fetchall.side_effect = [[], []]
 
-    with pytest.raises(ValueError, match="File ID mismatch"):
+    with pytest.raises(ValueError, match="id does not match file_id"):
         catalog.import_files(cursor, study_id=42)
 
     assert cursor.execute.call_count == 2

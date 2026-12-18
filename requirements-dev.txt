@@ -2,6 +2,6 @@
 
 # Testing and static analysis
 pytest>=8.4,<10
-ruff>=0.14,<1
+ruff>=0.17.7,<1
 
 pytest-cov>=6,<8

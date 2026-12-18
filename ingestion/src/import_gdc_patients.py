@@ -339,7 +339,7 @@ def verify_import(cursor):
         SELECT COUNT(*)
         FROM research.cases c
         JOIN research.patients p ON p.patient_id = c.patient_id
-        JOIN research.studies s ON s.study_id = p.study_id
+        JOIN research.studies s ON s.study_id = c.study_id
         WHERE s.source = 'GDC'
           AND s.accession = %s
           AND c.study_id <> p.study_id

@@ -1,5 +1,137 @@
 BEGIN;
 
+-- Deterministic test fixtures.
+-- All records are rolled back at the end of this test transaction.
+
+INSERT INTO research.studies (source, accession, title)
+VALUES ('CI_TEST', 'CI_ANALYTICAL_VIEWS', 'Analytical views regression test');
+
+INSERT INTO research.patients (study_id, external_patient_id, sex, vital_status)
+SELECT study_id, patient_id, sex, vital_status
+FROM research.studies
+CROSS JOIN (
+    VALUES
+        ('CI-PATIENT-001', 'female', 'Alive'),
+        ('CI-PATIENT-002', 'male', 'Alive'),
+        ('CI-PATIENT-003', 'female', 'Dead'),
+        ('CI-PATIENT-004', 'male', 'Alive')
+) AS fixtures(patient_id, sex, vital_status)
+WHERE source = 'CI_TEST'
+  AND accession = 'CI_ANALYTICAL_VIEWS';
+
+INSERT INTO research.cases (
+    study_id, external_case_id, submitter_id, patient_id, primary_site
+)
+SELECT
+    st.study_id,
+    fixtures.external_case_id::UUID,
+    fixtures.submitter_id,
+    p.patient_id,
+    fixtures.primary_site
+FROM research.studies st
+CROSS JOIN (
+    VALUES
+        ('00000000-0000-0000-0000-000000000001',
+         'CI-CASE-001', 'Colon'),
+        ('00000000-0000-0000-0000-000000000002',
+         'CI-CASE-002', 'Rectum'),
+        ('00000000-0000-0000-0000-000000000003',
+         'CI-CASE-003', 'Colon'),
+        ('00000000-0000-0000-0000-000000000004',
+         'CI-CASE-004', 'Rectosigmoid junction')
+) AS fixtures(external_case_id, submitter_id, primary_site)
+JOIN research.patients p
+  ON p.external_patient_id = CASE fixtures.submitter_id
+       WHEN 'CI-CASE-001' THEN 'CI-PATIENT-001'
+       WHEN 'CI-CASE-002' THEN 'CI-PATIENT-002'
+       WHEN 'CI-CASE-003' THEN 'CI-PATIENT-003'
+       WHEN 'CI-CASE-004' THEN 'CI-PATIENT-001'
+     END
+WHERE st.source = 'CI_TEST'
+  AND st.accession = 'CI_ANALYTICAL_VIEWS';
+
+INSERT INTO research.diagnoses (
+    case_id,
+    external_diagnosis_id,
+    submitter_id,
+    primary_diagnosis,
+    icd_10_code,
+    morphology,
+    diagnosis_is_primary_disease,
+    age_at_diagnosis,
+    year_of_diagnosis
+)
+SELECT
+    c.case_id,
+    fixtures.external_diagnosis_id::UUID,
+    fixtures.submitter_id,
+    fixtures.primary_diagnosis,
+    fixtures.icd_10_code,
+    fixtures.morphology,
+    fixtures.is_primary,
+    fixtures.age_at_diagnosis,
+    fixtures.year_of_diagnosis
+FROM (
+    VALUES
+        ('00000000-0000-0000-0000-000000000001',
+         '00000000-0000-0000-0000-000000000011',
+         'CI-DIAGNOSIS-001', 'Primary colorectal cancer',
+         'C18.7', '8140/3', TRUE, 65, 2020),
+        ('00000000-0000-0000-0000-000000000001',
+         '00000000-0000-0000-0000-000000000012',
+         'CI-DIAGNOSIS-002', 'Additional diagnosis',
+         'C77.2', '8010/3', FALSE, 65, 2020),
+        ('00000000-0000-0000-0000-000000000001',
+         '00000000-0000-0000-0000-000000000013',
+         'CI-DIAGNOSIS-003', 'Unclassified diagnosis',
+         'C18.9', '8140/3', NULL, 65, 2020),
+        ('00000000-0000-0000-0000-000000000002',
+         '00000000-0000-0000-0000-000000000014',
+         'CI-DIAGNOSIS-004', 'Diagnosis without primary classification',
+         'C20', '8140/3', NULL, 70, 2021),
+        ('00000000-0000-0000-0000-000000000003',
+         '00000000-0000-0000-0000-000000000015',
+         'CI-DIAGNOSIS-005', 'Primary rectal cancer',
+         'C20', '8140/3', TRUE, 58, 2022),
+        ('00000000-0000-0000-0000-000000000004',
+         '00000000-0000-0000-0000-000000000016',
+         'CI-DIAGNOSIS-006', 'Additional diagnosis on second case',
+         'C19', '8140/3', FALSE, 66, 2021)
+) AS fixtures(
+    external_case_id, external_diagnosis_id, submitter_id,
+    primary_diagnosis, icd_10_code, morphology, is_primary,
+    age_at_diagnosis, year_of_diagnosis
+)
+JOIN research.cases c
+  ON c.external_case_id = fixtures.external_case_id::UUID;
+
+INSERT INTO research.samples (
+    patient_id, case_id, external_sample_id, sample_type, tissue_type
+)
+SELECT
+    p.patient_id,
+    c.case_id,
+    fixtures.external_sample_id,
+    fixtures.sample_type,
+    fixtures.tissue_type
+FROM (
+    VALUES
+        ('CI-PATIENT-001', '00000000-0000-0000-0000-000000000001',
+         'CI-SAMPLE-001', 'Primary Tumor', 'Tumor'),
+        ('CI-PATIENT-001', '00000000-0000-0000-0000-000000000001',
+         'CI-SAMPLE-002', 'Solid Tissue Normal', 'Normal'),
+        ('CI-PATIENT-001', '00000000-0000-0000-0000-000000000004',
+         'CI-SAMPLE-003', 'Primary Tumor', 'Tumor')
+) AS fixtures(
+    external_patient_id, external_case_id,
+    external_sample_id, sample_type, tissue_type
+)
+JOIN research.patients p
+  ON p.external_patient_id = fixtures.external_patient_id
+JOIN research.cases c
+  ON c.external_case_id = fixtures.external_case_id::UUID;
+
+
 DO $$
 DECLARE
     v_actual BIGINT;
@@ -127,6 +259,50 @@ BEGIN
         RAISE EXCEPTION
             'FAIL: % duplicated patients in patient summary',
             v_errors;
+    END IF;
+
+    -- 3a. Case counts and JSONB arrays must match source cases.
+    SELECT COUNT(*) INTO v_errors
+    FROM research.v_patient_clinical_summary v
+    WHERE v.case_count <> (
+        SELECT COUNT(*)
+        FROM research.cases c
+        WHERE c.patient_id = v.patient_id
+    )
+       OR jsonb_array_length(v.cases) <> v.case_count;
+
+    IF v_errors <> 0 THEN
+        RAISE EXCEPTION
+            'FAIL: case count/JSONB array mismatch in % patient rows',
+            v_errors;
+    END IF;
+
+    -- A patient with multiple cases must still have exactly one summary row.
+    SELECT COUNT(*) INTO v_errors
+    FROM research.v_patient_clinical_summary
+    WHERE external_patient_id = 'CI-PATIENT-001'
+      AND case_count = 2
+      AND jsonb_array_length(cases) = 2;
+
+    IF v_errors <> 1 THEN
+        RAISE EXCEPTION
+            'FAIL: patient with multiple cases is not represented correctly';
+    END IF;
+
+    -- A patient without cases, diagnoses or samples must be retained.
+    SELECT COUNT(*) INTO v_errors
+    FROM research.v_patient_clinical_summary
+    WHERE external_patient_id = 'CI-PATIENT-004'
+      AND case_count = 0
+      AND cases = '[]'::jsonb
+      AND diagnosis_count = 0
+      AND cardinality(diagnosis_ids) = 0
+      AND sample_count = 0
+      AND cardinality(sample_ids) = 0;
+
+    IF v_errors <> 1 THEN
+        RAISE EXCEPTION
+            'FAIL: patient without cases is missing or incorrectly represented';
     END IF;
 
     -- 4. Every source diagnosis must be represented in patient aggregates.

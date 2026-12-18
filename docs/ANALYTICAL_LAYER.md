@@ -83,12 +83,14 @@ TCGA-READ нельзя автоматически интерпретироват
 `v_patient_clinical_summary`:
 
 - Основная таблица итоговой выборки — `research.patients`.
+- `case_agg` отдельно агрегирует случаи пациента в JSONB-массив `cases`.
 - `diagnosis_agg` отдельно агрегирует диагнозы.
 - `sample_agg` отдельно агрегирует образцы.
-- Оба агрегата подключаются через LEFT JOIN.
-- Для отсутствующих агрегированных значений используются COALESCE и типизированные пустые массивы.
+- Все три агрегата подключаются через LEFT JOIN.
+- Для отсутствующих случаев возвращаются `case_count = 0` и `cases = []`.
+- Для отсутствующих диагнозов и образцов используются COALESCE и типизированные пустые массивы.
 
-Независимая предварительная агрегация диагнозов и образцов предотвращает размножение строк при одновременном наличии у пациента нескольких диагнозов и образцов.
+Независимая предварительная агрегация случаев, диагнозов и образцов предотвращает размножение строк при наличии у пациента нескольких связанных записей. Представление сохраняет одну строку на пациента, в том числе если у него нет случаев, диагнозов или образцов.
 
 ## 4. Представление v_case_clinical
 
@@ -179,7 +181,7 @@ TCGA-READ нельзя автоматически интерпретироват
 
 Предоставляет агрегированную клиническую сводку на уровне пациента.
 
-Всего: 35 столбцов.
+Всего: 33 столбца.
 
 ### Идентификаторы и контекст
 
@@ -187,14 +189,14 @@ TCGA-READ нельзя автоматически интерпретироват
 - `external_patient_id`
 - `sex`
 - `vital_status`
-- `case_id`
-- `external_case_id`
-- `case_submitter_id`
-- `primary_site`
+- `case_count`
+- `cases` — JSONB-массив объектов со сведениями о случаях пациента.
 - `study_id`
 - `study_source`
 - `study_accession`
 - `study_title`
+
+Каждый объект в `cases` содержит `case_id`, `external_case_id`, `submitter_id`, `primary_site` и `study_id`. Если у пациента нет связанных случаев, возвращается пустой JSONB-массив `[]`.
 
 ### Счётчики диагнозов
 
@@ -392,10 +394,11 @@ TCGA-READ нельзя автоматически интерпретироват
 
 ```sql
 SELECT
-    primary_site,
-    COUNT(*) AS patient_count
+    case_data->>'primary_site' AS primary_site,
+    COUNT(DISTINCT patient_id) AS patient_count
 FROM research.v_patient_clinical_summary
-GROUP BY primary_site
+CROSS JOIN LATERAL jsonb_array_elements(cases) AS case_data
+GROUP BY case_data->>'primary_site'
 ORDER BY patient_count DESC;
 
 
@@ -428,7 +431,6 @@ FROM research.v_patient_clinical_summary;
 10.5. Пациенты с несколькими диагнозами
 SELECT
     external_patient_id,
-    primary_site,
     diagnosis_count,
     primary_diagnosis_count,
     additional_diagnosis_count,
@@ -459,7 +461,6 @@ ORDER BY diagnosis_id;
 10.7. Поиск пациентов без первичной стадии
 SELECT
     external_patient_id,
-    primary_site,
     primary_diagnoses,
     icd_10_codes
 FROM research.v_patient_clinical_summary
@@ -474,7 +475,8 @@ ORDER BY external_patient_id;
 006_v_case_clinical.sql	Представление на уровне случая	Применена
 007_v_diagnosis_detail.sql	Представление на уровне диагноза	Применена
 008_v_patient_clinical_summary.sql	Сводка на уровне пациента	Применена
-Все перечисленные изменения на текущем этапе проверены в crc_schema_test.
+009_v_patient_clinical_summary_multi_case.sql	Агрегация нескольких cases в сводке пациента	Применена
+Все перечисленные изменения проверены на чистой тестовой базе PostgreSQL 17 (crc-sql-migration-test); регрессионные тесты пройдены.
 
 Production crc_research не изменялась этими миграциями.
 
@@ -500,4 +502,4 @@ Production crc_research не изменялась этими миграциям�
 7. Отдельно спланировать перенос проверенных миграций в production.
 Статус документа: сформирован по фактическим SQL-определениям, результатам аудита и тестирования crc_schema_test.
 
-Последняя проверенная версия аналитического слоя: миграции 005–008.
+Последняя проверенная версия аналитического слоя: миграции 005–009.

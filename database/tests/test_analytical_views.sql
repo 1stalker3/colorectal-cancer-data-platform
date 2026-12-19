@@ -131,6 +131,21 @@ JOIN research.patients p
 JOIN research.cases c
   ON c.external_case_id = fixtures.external_case_id::UUID;
 
+-- A sample may be linked to a patient through its case even when
+-- samples.patient_id is NULL.
+INSERT INTO research.samples (
+    patient_id, case_id, external_sample_id, sample_type, tissue_type
+)
+SELECT
+    NULL,
+    c.case_id,
+    'CI-SAMPLE-004',
+    'Primary Tumor',
+    'Tumor'
+FROM research.cases c
+WHERE c.external_case_id =
+    '00000000-0000-0000-0000-000000000001'::UUID;
+
 
 DO $$
 DECLARE
@@ -436,6 +451,22 @@ BEGIN
         RAISE EXCEPTION
             'FAIL: array/counter mismatch in % patient rows',
             v_errors;
+    END IF;
+
+    -- A sample with NULL samples.patient_id must be aggregated
+    -- to the patient through research.cases.patient_id.
+    SELECT COUNT(*) INTO v_errors
+    FROM research.samples s
+    JOIN research.cases c ON c.case_id = s.case_id
+    JOIN research.v_patient_clinical_summary v
+      ON v.patient_id = c.patient_id
+    WHERE s.external_sample_id = 'CI-SAMPLE-004'
+      AND s.patient_id IS NULL
+      AND 'CI-SAMPLE-004' = ANY(v.external_sample_ids);
+
+    IF v_errors <> 1 THEN
+        RAISE EXCEPTION
+            'FAIL: sample with NULL patient_id was not correctly aggregated through its case';
     END IF;
 
     -- 9. Patients without samples must be retained.

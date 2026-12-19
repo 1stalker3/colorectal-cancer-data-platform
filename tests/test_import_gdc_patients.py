@@ -695,3 +695,148 @@ def test_cli_reports_error_and_exits_with_code_one(monkeypatch, capsys):
 
     assert exc_info.value.code == 1
     assert "ERROR:" in capsys.readouterr().err
+
+
+def test_import_patients_executes_expected_upsert_and_case_link(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from psycopg.types.json import Jsonb
+
+    from ingestion.src import import_gdc_patients as patients
+
+    monkeypatch.setattr(patients, "EXPECTED_CASES", 1)
+    monkeypatch.setattr(patients, "EXPECTED_PATIENTS", 1)
+
+    cursor = MagicMock()
+    cursor.fetchall.side_effect = [
+        [(10,)],
+        [
+            (
+                "123e4567-e89b-12d3-a456-426614174000",
+                20,
+                "TCGA-READ-0001",
+            )
+        ],
+    ]
+    cursor.fetchone.return_value = (30,)
+    cursor.rowcount = 1
+
+    metadata = {
+        "sex_at_birth": "female",
+        "vital_status": "Alive",
+        "age_at_index": 65,
+    }
+    patient_data = {
+        "TCGA-READ-0001": {
+            "external_case_id": "123e4567-e89b-12d3-a456-426614174000",
+            "sex": "female",
+            "vital_status": "Alive",
+            "metadata": metadata,
+        }
+    }
+
+    patients.import_patients(cursor, patient_data)
+
+    upsert_sql = " ".join(cursor.execute.call_args_list[2].args[0].split())
+    upsert_params = cursor.execute.call_args_list[2].args[1]
+
+    assert "INSERT INTO research.patients" in upsert_sql
+    assert "ON CONFLICT (study_id, external_patient_id) DO UPDATE SET" in upsert_sql
+    assert "sex = EXCLUDED.sex" in upsert_sql
+    assert "vital_status = EXCLUDED.vital_status" in upsert_sql
+    assert "metadata = EXCLUDED.metadata" in upsert_sql
+    assert "updated_at = NOW()" in upsert_sql
+    assert "RETURNING patient_id" in upsert_sql
+
+    assert upsert_params[:4] == (
+        10,
+        "TCGA-READ-0001",
+        "female",
+        "Alive",
+    )
+    assert isinstance(upsert_params[4], Jsonb)
+    assert upsert_params[4].obj == metadata
+
+    link_sql = " ".join(cursor.execute.call_args_list[3].args[0].split())
+    link_params = cursor.execute.call_args_list[3].args[1]
+
+    assert link_sql == ("UPDATE research.cases SET patient_id = %s WHERE case_id = %s")
+    assert link_params == (30, 20)
+
+
+def test_import_patients_reuses_returned_patient_id_on_repeated_import(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from ingestion.src import import_gdc_patients as patients
+
+    monkeypatch.setattr(patients, "EXPECTED_CASES", 1)
+    monkeypatch.setattr(patients, "EXPECTED_PATIENTS", 1)
+
+    cursor = MagicMock()
+    case_rows = [
+        (
+            "123e4567-e89b-12d3-a456-426614174000",
+            20,
+            "TCGA-READ-0001",
+        )
+    ]
+    cursor.fetchall.side_effect = [
+        [(10,)],
+        case_rows,
+        [(10,)],
+        case_rows,
+    ]
+    cursor.fetchone.side_effect = [(30,), (30,)]
+    cursor.rowcount = 1
+
+    patient_data = {
+        "TCGA-READ-0001": {
+            "external_case_id": "123e4567-e89b-12d3-a456-426614174000",
+            "sex": "female",
+            "vital_status": "Alive",
+            "metadata": {"sex_at_birth": "female"},
+        }
+    }
+
+    first_result = patients.import_patients(cursor, patient_data)
+    second_result = patients.import_patients(cursor, patient_data)
+
+    assert first_result == (1, 1)
+    assert second_result == (1, 1)
+
+    first_upsert = cursor.execute.call_args_list[2]
+    second_upsert = cursor.execute.call_args_list[6]
+
+    assert first_upsert.args[1][:2] == second_upsert.args[1][:2]
+    assert first_upsert.args[1][0] == 10
+    assert first_upsert.args[1][1] == "TCGA-READ-0001"
+
+    first_link = cursor.execute.call_args_list[3]
+    second_link = cursor.execute.call_args_list[7]
+
+    assert first_link.args[1] == (30, 20)
+    assert second_link.args[1] == (30, 20)
+
+
+def test_verify_import_checks_cross_study_links_from_case_study(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from ingestion.src import import_gdc_patients as patients
+
+    monkeypatch.setattr(patients, "EXPECTED_PATIENTS", 1)
+    monkeypatch.setattr(patients, "EXPECTED_CASES", 1)
+
+    cursor = MagicMock()
+    cursor.fetchone.side_effect = [
+        (1, 1),
+        (1, 1, 0),
+        (0,),
+    ]
+
+    patients.verify_import(cursor)
+
+    cross_study_sql = " ".join(cursor.execute.call_args_list[2].args[0].split())
+
+    assert "JOIN research.studies s ON s.study_id = c.study_id" in cross_study_sql
+    assert "s.accession = %s" in cross_study_sql
+    assert "c.study_id <> p.study_id" in cross_study_sql

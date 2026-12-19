@@ -48,15 +48,15 @@ def test_import_cases_imports_unique_cases(tmp_path, monkeypatch):
             "cases": [
                 {
                     "case_id": "case-uuid-1",
+                    "project": {"project_id": "TCGA-READ"},
                     "submitter_id": "TCGA-AA-0001",
                     "samples": [{"sample_id": "sample-uuid-1"}],
-                    "project": {"project_id": "TCGA-READ"},
                 },
                 {
                     "case_id": "case-uuid-2",
+                    "project": {"project_id": "TCGA-READ"},
                     "submitter_id": "TCGA-AA-0002",
                     "samples": [],
-                    "project": {"project_id": "TCGA-READ"},
                 },
             ],
         }
@@ -108,11 +108,13 @@ def test_import_cases_deduplicates_identical_cases(tmp_path, monkeypatch):
         "cases": [
             {
                 "case_id": "case-uuid-1",
+                "project": {"project_id": "TCGA-READ"},
                 "submitter_id": "TCGA-AA-0001",
                 "samples": [],
             },
             {
                 "case_id": "case-uuid-1",
+                "project": {"project_id": "TCGA-READ"},
                 "submitter_id": "TCGA-AA-0001",
                 "samples": [{"sample_id": "sample-uuid-2"}],
             },
@@ -148,11 +150,13 @@ def test_import_cases_rejects_conflicting_submitter_ids(tmp_path, monkeypatch):
         "cases": [
             {
                 "case_id": "case-uuid-1",
+                "project": {"project_id": "TCGA-READ"},
                 "submitter_id": "TCGA-AA-0001",
                 "samples": [],
             },
             {
                 "case_id": "case-uuid-1",
+                "project": {"project_id": "TCGA-READ"},
                 "submitter_id": "TCGA-AA-9999",
                 "samples": [],
             },
@@ -199,6 +203,7 @@ def test_import_samples_imports_samples(tmp_path, monkeypatch):
         "cases": [
             {
                 "case_id": "case-uuid-1",
+                "project": {"project_id": "TCGA-READ"},
                 "submitter_id": "TCGA-AA-0001",
                 "samples": [
                     {
@@ -281,6 +286,7 @@ def test_import_samples_rejects_incomplete_metadata(tmp_path, monkeypatch):
         "cases": [
             {
                 "case_id": "case-uuid-1",
+                "project": {"project_id": "TCGA-READ"},
                 "submitter_id": "TCGA-AA-0001",
                 "samples": [
                     {
@@ -320,6 +326,7 @@ def test_import_samples_rejects_conflicting_metadata(tmp_path, monkeypatch):
         "cases": [
             {
                 "case_id": "case-uuid-1",
+                "project": {"project_id": "TCGA-READ"},
                 "submitter_id": "TCGA-AA-0001",
                 "samples": [
                     {
@@ -331,6 +338,7 @@ def test_import_samples_rejects_conflicting_metadata(tmp_path, monkeypatch):
             },
             {
                 "case_id": "case-uuid-2",
+                "project": {"project_id": "TCGA-READ"},
                 "submitter_id": "TCGA-AA-0002",
                 "samples": [
                     {
@@ -369,6 +377,7 @@ def test_import_samples_rejects_unknown_case(tmp_path, monkeypatch):
         "cases": [
             {
                 "case_id": "case-uuid-missing",
+                "project": {"project_id": "TCGA-READ"},
                 "submitter_id": "TCGA-AA-0001",
                 "samples": [
                     {
@@ -409,6 +418,7 @@ def test_import_files_imports_files_and_links(tmp_path, monkeypatch):
         "cases": [
             {
                 "case_id": "case-uuid-1",
+                "project": {"project_id": "TCGA-READ"},
                 "samples": [
                     {"sample_id": "sample-uuid-1"},
                     {"sample_id": "sample-uuid-2"},
@@ -416,6 +426,7 @@ def test_import_files_imports_files_and_links(tmp_path, monkeypatch):
             },
             {
                 "case_id": "case-uuid-2",
+                "project": {"project_id": "TCGA-READ"},
                 "samples": [],
             },
         ],
@@ -502,7 +513,7 @@ def test_import_files_rejects_file_id_mismatch(tmp_path, monkeypatch):
     cursor = MagicMock()
     cursor.fetchall.side_effect = [[], []]
 
-    with pytest.raises(ValueError, match="File ID mismatch"):
+    with pytest.raises(ValueError, match="id does not match file_id"):
         catalog.import_files(cursor, study_id=42)
 
     assert cursor.execute.call_count == 2
@@ -523,6 +534,7 @@ def test_import_files_rejects_unknown_case(tmp_path, monkeypatch):
         "cases": [
             {
                 "case_id": "case-uuid-missing",
+                "project": {"project_id": "TCGA-READ"},
                 "samples": [],
             }
         ],
@@ -539,11 +551,13 @@ def test_import_files_rejects_unknown_case(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="Unknown case UUID"):
         catalog.import_files(cursor, study_id=42)
 
-    assert cursor.execute.call_count == 3
-    cursor.fetchone.assert_called_once_with()
+    assert cursor.execute.call_count == 2
+    cursor.fetchone.assert_not_called()
 
-    file_query = cursor.execute.call_args_list[2].args[0]
-    assert "INSERT INTO research.files" in file_query
+    assert all(
+        "INSERT INTO research.files" not in call.args[0]
+        for call in cursor.execute.call_args_list
+    )
 
 
 def test_import_files_rejects_unknown_sample(tmp_path, monkeypatch):
@@ -560,6 +574,7 @@ def test_import_files_rejects_unknown_sample(tmp_path, monkeypatch):
         "cases": [
             {
                 "case_id": "case-uuid-1",
+                "project": {"project_id": "TCGA-READ"},
                 "samples": [
                     {"sample_id": "sample-uuid-missing"},
                 ],
@@ -581,11 +596,80 @@ def test_import_files_rejects_unknown_sample(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="Unknown sample UUID"):
         catalog.import_files(cursor, study_id=42)
 
-    assert cursor.execute.call_count == 4
-    cursor.fetchone.assert_called_once_with()
+    assert cursor.execute.call_count == 2
+    cursor.fetchone.assert_not_called()
 
-    file_query = cursor.execute.call_args_list[2].args[0]
-    case_link_query = cursor.execute.call_args_list[3].args[0]
+    assert all(
+        "INSERT INTO research.files" not in call.args[0]
+        and "INSERT INTO research.file_cases" not in call.args[0]
+        for call in cursor.execute.call_args_list
+    )
 
-    assert "INSERT INTO research.files" in file_query
-    assert "INSERT INTO research.file_cases" in case_link_query
+
+def test_import_files_preflights_all_records_before_inserting(
+    tmp_path,
+    monkeypatch,
+):
+    records = [
+        {
+            "id": "file-uuid-1",
+            "file_id": "file-uuid-1",
+            "file_name": "valid.txt",
+            "data_format": "TXT",
+            "access": "open",
+            "data_category": "Clinical",
+            "data_type": "Clinical Supplement",
+            "file_size": 1024,
+            "md5sum": "abc123",
+            "cases": [
+                {
+                    "case_id": "case-uuid-1",
+                    "project": {"project_id": "TCGA-READ"},
+                    "samples": [{"sample_id": "sample-uuid-1"}],
+                }
+            ],
+        },
+        {
+            "id": "file-uuid-2",
+            "file_id": "file-uuid-2",
+            "file_name": "invalid.txt",
+            "data_format": "TXT",
+            "access": "open",
+            "data_category": "Clinical",
+            "data_type": "Clinical Supplement",
+            "file_size": 2048,
+            "md5sum": "def456",
+            "cases": [
+                {
+                    "case_id": "case-uuid-2",
+                    "project": {"project_id": "TCGA-READ"},
+                    "samples": [{"sample_id": "sample-uuid-missing"}],
+                }
+            ],
+        },
+    ]
+
+    input_file = tmp_path / "files_enriched.jsonl"
+    input_file.write_text(
+        "\n".join(json.dumps(record) for record in records) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
+
+    cursor = MagicMock()
+    cursor.fetchall.side_effect = [
+        [("case-uuid-1", 101), ("case-uuid-2", 102)],
+        [("sample-uuid-1", 201)],
+    ]
+
+    with pytest.raises(ValueError, match="Unknown sample UUID"):
+        catalog.import_files(cursor, study_id=42)
+
+    assert cursor.execute.call_count == 2
+    cursor.fetchone.assert_not_called()
+
+    for call in cursor.execute.call_args_list:
+        query = call.args[0]
+        assert "INSERT INTO research.files" not in query
+        assert "INSERT INTO research.file_cases" not in query
+        assert "INSERT INTO research.file_samples" not in query

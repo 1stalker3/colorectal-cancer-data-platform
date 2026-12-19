@@ -7,7 +7,7 @@ from ingestion.src import import_gdc_catalog as catalog
 
 def valid_record():
     return {
-        "file_id": "file-uuid-1",
+        "file_id": "11111111-1111-4111-8111-111111111111",
         "file_name": "sample.txt",
         "data_format": "TXT",
         "access": "open",
@@ -17,8 +17,9 @@ def valid_record():
         "md5sum": "abc123",
         "cases": [
             {
-                "case_id": "case-uuid-1",
-                "samples": [{"sample_id": "sample-uuid-1"}],
+                "case_id": "22222222-2222-4222-8222-222222222222",
+                "project": {"project_id": "TCGA-READ"},
+                "samples": [{"sample_id": "33333333-3333-4333-8333-333333333333"}],
             }
         ],
     }

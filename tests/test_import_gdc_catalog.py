@@ -1514,3 +1514,246 @@ def test_validate_manifest_detects_modified_jsonl(tmp_path, monkeypatch):
 
     with pytest.raises(ValueError, match="Manifest SHA-256 mismatch"):
         catalog.validate_manifest(2, counters)
+
+
+def test_validate_record_rejects_non_object_record():
+    with pytest.raises(TypeError, match="record must be an object"):
+        validate_record([], 1)
+
+
+@pytest.mark.parametrize("value", ["", "   ", 123])
+def test_validate_record_rejects_invalid_required_string(value):
+    record = valid_record()
+    record["file_name"] = value
+
+    with pytest.raises(ValueError, match="file_name must be a non-empty string"):
+        validate_record(record, 1)
+
+
+@pytest.mark.parametrize("file_size", [True, -1, 1.5, "1024"])
+def test_validate_record_rejects_invalid_file_size(file_size):
+    record = valid_record()
+    record["file_size"] = file_size
+
+    with pytest.raises(ValueError, match="file_size must be a non-negative integer"):
+        validate_record(record, 1)
+
+
+def test_validate_record_rejects_mismatched_file_id():
+    record = valid_record()
+    record["id"] = "another-file-uuid"
+
+    with pytest.raises(ValueError, match="id does not match file_id"):
+        validate_record(record, 1)
+
+
+def test_validate_record_rejects_non_object_case():
+    record = valid_record()
+    record["cases"] = ["invalid-case"]
+
+    with pytest.raises(TypeError, match="case at index 0 must be an object"):
+        validate_record(record, 1)
+
+
+def test_validate_record_rejects_non_object_project():
+    record = valid_record()
+    record["cases"] = [
+        {
+            "case_id": "case-uuid",
+            "project": "TCGA-READ",
+            "samples": [],
+        }
+    ]
+
+    with pytest.raises(TypeError, match="project in case at index 0 must be an object"):
+        validate_record(record, 1)
+
+
+def test_validate_record_rejects_non_list_samples():
+    record = valid_record()
+    record["cases"] = [
+        {
+            "case_id": "case-uuid",
+            "project": {"project_id": "TCGA-READ"},
+            "samples": {},
+        }
+    ]
+
+    with pytest.raises(TypeError, match="samples in case at index 0 must be a list"):
+        validate_record(record, 1)
+
+
+def test_validate_record_rejects_non_object_sample():
+    record = valid_record()
+    record["cases"] = [
+        {
+            "case_id": "case-uuid",
+            "project": {"project_id": "TCGA-READ"},
+            "samples": ["invalid-sample"],
+        }
+    ]
+
+    with pytest.raises(TypeError, match="sample at index 0"):
+        validate_record(record, 1)
+
+
+def test_validate_manifest_rejects_missing_manifest(tmp_path, monkeypatch):
+    catalog, _, counters, manifest_file = _valid_manifest_fixture(tmp_path, monkeypatch)
+    manifest_file.unlink()
+
+    with pytest.raises(FileNotFoundError):
+        catalog.validate_manifest(2, counters)
+
+
+def test_validate_manifest_rejects_non_object_manifest(tmp_path, monkeypatch):
+    catalog, _, counters, manifest_file = _valid_manifest_fixture(tmp_path, monkeypatch)
+    manifest_file.write_text("[]", encoding="utf-8")
+
+    with pytest.raises(TypeError, match="must be a JSON object"):
+        catalog.validate_manifest(2, counters)
+
+
+def test_validate_manifest_rejects_unexpected_api_endpoint(tmp_path, monkeypatch):
+    catalog, manifest, counters, manifest_file = _valid_manifest_fixture(
+        tmp_path, monkeypatch
+    )
+    manifest["api_endpoint"] = "https://example.com"
+    manifest_file.write_text(__import__("json").dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="unexpected GDC API endpoint"):
+        catalog.validate_manifest(2, counters)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("total_files_reported_by_gdc", True),
+        ("files_processed", -1),
+        ("unique_file_ids", "2"),
+    ],
+)
+def test_validate_manifest_rejects_invalid_file_counts(
+    tmp_path, monkeypatch, field, value
+):
+    catalog, manifest, counters, manifest_file = _valid_manifest_fixture(
+        tmp_path, monkeypatch
+    )
+    manifest[field] = value
+    manifest_file.write_text(__import__("json").dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=f"Manifest field {field}"):
+        catalog.validate_manifest(2, counters)
+
+
+@pytest.mark.parametrize("page_size", [True, 0, -1, "1000"])
+def test_validate_manifest_rejects_invalid_page_size(tmp_path, monkeypatch, page_size):
+    catalog, manifest, counters, manifest_file = _valid_manifest_fixture(
+        tmp_path, monkeypatch
+    )
+    manifest["page_size"] = page_size
+    manifest_file.write_text(__import__("json").dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="page_size must be a positive integer"):
+        catalog.validate_manifest(2, counters)
+
+
+@pytest.mark.parametrize("fields", [None, "file_id", ["file_id", ""], ["file_id", 1]])
+def test_validate_manifest_rejects_invalid_fields(tmp_path, monkeypatch, fields):
+    catalog, manifest, counters, manifest_file = _valid_manifest_fixture(
+        tmp_path, monkeypatch
+    )
+    manifest["fields"] = fields
+    manifest_file.write_text(__import__("json").dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Manifest fields must be a list"):
+        catalog.validate_manifest(2, counters)
+
+
+def test_validate_manifest_rejects_wrong_output_file(tmp_path, monkeypatch):
+    catalog, manifest, counters, manifest_file = _valid_manifest_fixture(
+        tmp_path, monkeypatch
+    )
+    manifest["output_file"] = "unexpected.jsonl"
+    manifest_file.write_text(__import__("json").dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="output_file mismatch"):
+        catalog.validate_manifest(2, counters)
+
+
+def test_validate_manifest_rejects_missing_input_file(tmp_path, monkeypatch):
+    catalog, _, counters, _ = _valid_manifest_fixture(tmp_path, monkeypatch)
+    catalog.INPUT_FILE.unlink()
+
+    with pytest.raises(FileNotFoundError):
+        catalog.validate_manifest(2, counters)
+
+
+def test_validate_manifest_rejects_non_object_counters(tmp_path, monkeypatch):
+    catalog, manifest, counters, manifest_file = _valid_manifest_fixture(
+        tmp_path, monkeypatch
+    )
+    manifest["access_levels"] = []
+    manifest_file.write_text(__import__("json").dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(TypeError, match="access_levels must be an object"):
+        catalog.validate_manifest(2, counters)
+
+
+@pytest.mark.parametrize(
+    "reported",
+    [
+        {"open": True},
+        {"open": -1},
+        {"open": "2"},
+    ],
+)
+def test_validate_manifest_rejects_invalid_counter_values(
+    tmp_path, monkeypatch, reported
+):
+    catalog, manifest, counters, manifest_file = _valid_manifest_fixture(
+        tmp_path, monkeypatch
+    )
+    manifest["access_levels"] = reported
+    manifest_file.write_text(__import__("json").dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="contains invalid counters"):
+        catalog.validate_manifest(2, counters)
+
+
+def test_validate_manifest_rejects_counter_total_mismatch(tmp_path, monkeypatch):
+    import json
+    from collections import Counter
+
+    catalog, manifest, counters, manifest_file = _valid_manifest_fixture(
+        tmp_path, monkeypatch
+    )
+    counters["access"] = Counter({"Unknown": 1})
+    manifest["access_levels"] = {"Unknown": 1}
+    manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Manifest counter total mismatch"):
+        catalog.validate_manifest(2, counters)
+
+
+def test_import_files_rejects_missing_id_before_database_writes(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import MagicMock
+
+    from ingestion.src import import_gdc_catalog as catalog
+
+    record = valid_record()
+    record.pop("id", None)
+    record["cases"] = []
+
+    input_file = tmp_path / "files_enriched.jsonl"
+    input_file.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
+
+    cursor = MagicMock()
+    cursor.fetchall.side_effect = [[], []]
+
+    with pytest.raises(ValueError, match="File ID mismatch at line 1"):
+        catalog.import_files(cursor, 10)
+
+    assert cursor.execute.call_count == 2
+    cursor.fetchone.assert_not_called()

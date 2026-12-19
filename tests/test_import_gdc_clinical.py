@@ -761,3 +761,69 @@ def test_cli_reports_error_and_exits_with_code_one(monkeypatch, capsys):
 
     assert exc_info.value.code == 1
     assert "ERROR:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("age", [0, 32872, None])
+def test_inspect_clinical_data_accepts_valid_age_range(monkeypatch, tmp_path, age):
+    from ingestion.src import import_gdc_clinical as clinical
+
+    record = valid_clinical_record()
+    record["diagnoses"][0]["age_at_diagnosis"] = age
+
+    input_file = tmp_path / "clinical_cases.jsonl"
+    write_clinical_records(input_file, [record])
+    monkeypatch.setattr(clinical, "INPUT_FILE", input_file)
+    monkeypatch.setattr(clinical, "EXPECTED_CASES", 1)
+    monkeypatch.setattr(clinical, "EXPECTED_DIAGNOSES", 1)
+
+    clinical.inspect_clinical_data()
+
+
+def test_inspect_clinical_data_rejects_negative_age(monkeypatch, tmp_path):
+    from ingestion.src import import_gdc_clinical as clinical
+
+    record = valid_clinical_record()
+    record["diagnoses"][0]["age_at_diagnosis"] = -1
+
+    input_file = tmp_path / "clinical_cases.jsonl"
+    write_clinical_records(input_file, [record])
+    monkeypatch.setattr(clinical, "INPUT_FILE", input_file)
+
+    with pytest.raises(ValueError, match="age_at_diagnosis must be >= 0"):
+        clinical.inspect_clinical_data()
+
+
+@pytest.mark.parametrize("year", [1800, 1999, 2200, None])
+def test_inspect_clinical_data_accepts_valid_year_range(monkeypatch, tmp_path, year):
+    from ingestion.src import import_gdc_clinical as clinical
+
+    record = valid_clinical_record()
+    record["diagnoses"][0]["year_of_diagnosis"] = year
+
+    input_file = tmp_path / "clinical_cases.jsonl"
+    write_clinical_records(input_file, [record])
+    monkeypatch.setattr(clinical, "INPUT_FILE", input_file)
+    monkeypatch.setattr(clinical, "EXPECTED_CASES", 1)
+    monkeypatch.setattr(clinical, "EXPECTED_DIAGNOSES", 1)
+
+    clinical.inspect_clinical_data()
+
+
+@pytest.mark.parametrize("year", [1799, 2201])
+def test_inspect_clinical_data_rejects_year_outside_database_range(
+    monkeypatch, tmp_path, year
+):
+    from ingestion.src import import_gdc_clinical as clinical
+
+    record = valid_clinical_record()
+    record["diagnoses"][0]["year_of_diagnosis"] = year
+
+    input_file = tmp_path / "clinical_cases.jsonl"
+    write_clinical_records(input_file, [record])
+    monkeypatch.setattr(clinical, "INPUT_FILE", input_file)
+
+    with pytest.raises(
+        ValueError,
+        match="year_of_diagnosis must be between 1800 and 2200",
+    ):
+        clinical.inspect_clinical_data()

@@ -18,6 +18,7 @@ def valid_record():
         "cases": [
             {
                 "case_id": "22222222-2222-4222-8222-222222222222",
+                "project": {"project_id": "TCGA-READ"},
                 "samples": [{"sample_id": "33333333-3333-4333-8333-333333333333"}],
             }
         ],

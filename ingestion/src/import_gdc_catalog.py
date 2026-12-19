@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -112,6 +113,41 @@ def validate_record(record, line_number):
                 f"Line {line_number}: case at index {case_index} must be an object"
             )
 
+        case_id = case.get("case_id")
+        if case_id is None:
+            raise ValueError(
+                f"Line {line_number}: Missing case UUID (case_id) at index {case_index}"
+            )
+        if not isinstance(case_id, str) or not case_id.strip():
+            raise ValueError(
+                f"Line {line_number}: case_id in case at index "
+                f"{case_index} must be a non-empty string"
+            )
+
+        project = case.get("project")
+        if project is None:
+            raise ValueError(
+                f"Line {line_number}: project_id is missing in case "
+                f"at index {case_index}"
+            )
+        if not isinstance(project, dict):
+            raise TypeError(
+                f"Line {line_number}: project in case at index "
+                f"{case_index} must be an object"
+            )
+
+        project_id = project.get("project_id")
+        if not isinstance(project_id, str) or not project_id.strip():
+            raise ValueError(
+                f"Line {line_number}: project_id in case at index "
+                f"{case_index} must be a non-empty string"
+            )
+        if project_id != PROJECT_ID:
+            raise ValueError(
+                f"Line {line_number}: case at index {case_index} belongs to "
+                f"{project_id}, expected {PROJECT_ID}"
+            )
+
         samples = case.get("samples", [])
         if not isinstance(samples, list):
             raise TypeError(
@@ -124,6 +160,18 @@ def validate_record(record, line_number):
                 raise TypeError(
                     f"Line {line_number}: sample at index {sample_index} "
                     f"in case {case_index} must be an object"
+                )
+
+            sample_id = sample.get("sample_id")
+            if sample_id is None:
+                raise ValueError(
+                    f"Line {line_number}: Missing sample UUID (sample_id) "
+                    f"at index {sample_index} in case {case_index}"
+                )
+            if not isinstance(sample_id, str) or not sample_id.strip():
+                raise ValueError(
+                    f"Line {line_number}: sample_id at index {sample_index} "
+                    f"in case {case_index} must be a non-empty string"
                 )
 
 
@@ -178,6 +226,7 @@ def validate_manifest(total_files, counters):
         "experimental_strategy",
         "platform",
         "cases.case_id",
+        "cases.project.project_id",
         "cases.submitter_id",
         "cases.samples.sample_id",
         "cases.samples.submitter_id",
@@ -203,6 +252,32 @@ def validate_manifest(total_files, counters):
         raise ValueError(
             f"Manifest output_file mismatch: expected {expected_output!r}, "
             f"found {manifest.get('output_file')!r}"
+        )
+
+    if manifest.get("sha256_algorithm") != "sha256":
+        raise ValueError("Manifest sha256_algorithm must be 'sha256'")
+
+    expected_sha256 = manifest.get("sha256")
+    if (
+        not isinstance(expected_sha256, str)
+        or len(expected_sha256) != 64
+        or any(char not in "0123456789abcdef" for char in expected_sha256)
+    ):
+        raise ValueError("Manifest sha256 must be 64 lowercase hexadecimal characters")
+
+    if not INPUT_FILE.is_file():
+        raise FileNotFoundError(INPUT_FILE)
+
+    digest = hashlib.sha256()
+    with INPUT_FILE.open("rb") as input_file:
+        for chunk in iter(lambda: input_file.read(1024 * 1024), b""):
+            digest.update(chunk)
+
+    actual_sha256 = digest.hexdigest()
+    if actual_sha256 != expected_sha256:
+        raise ValueError(
+            "Manifest SHA-256 mismatch: "
+            f"expected {expected_sha256}, found {actual_sha256}"
         )
 
     manifest_counter_fields = {
@@ -610,9 +685,8 @@ def import_files(cursor, study_id):
         str(external_id): internal_id for external_id, internal_id in cursor.fetchall()
     }
 
-    imported_files = 0
-    imported_case_links = 0
-    imported_sample_links = 0
+    # Preflight the complete snapshot before modifying any database rows.
+    validated_records = []
 
     with INPUT_FILE.open("r", encoding="utf-8") as file:
         for line_number, line in enumerate(file, start=1):
@@ -624,23 +698,44 @@ def import_files(cursor, study_id):
             if record.get("id") != external_file_id:
                 raise ValueError(f"File ID mismatch at line {line_number}")
 
-            metadata = {
-                key: value
-                for key, value in record.items()
-                if key
-                not in {
-                    "id",
-                    "file_id",
-                    "file_name",
-                    "data_format",
-                    "file_size",
-                    "md5sum",
-                    "access",
-                }
-            }
+            for case in record["cases"]:
+                external_case_id = case["case_id"]
 
-            cursor.execute(
-                """
+                if external_case_id not in case_id_map:
+                    raise ValueError(f"Unknown case UUID: {external_case_id}")
+
+                for sample in case.get("samples", []):
+                    external_sample_id = sample["sample_id"]
+
+                    if external_sample_id not in sample_id_map:
+                        raise ValueError(f"Unknown sample UUID: {external_sample_id}")
+
+            validated_records.append((line_number, record))
+
+    imported_files = 0
+    imported_case_links = 0
+    imported_sample_links = 0
+
+    for _line_number, record in validated_records:
+        external_file_id = record["file_id"]
+
+        metadata = {
+            key: value
+            for key, value in record.items()
+            if key
+            not in {
+                "id",
+                "file_id",
+                "file_name",
+                "data_format",
+                "file_size",
+                "md5sum",
+                "access",
+            }
+        }
+
+        cursor.execute(
+            """
                 INSERT INTO research.files (
                     external_file_id,
                     file_name,
@@ -665,28 +760,25 @@ def import_files(cursor, study_id):
                     updated_at = NOW()
                 RETURNING file_id
                 """,
-                (
-                    external_file_id,
-                    record["file_name"],
-                    record["data_format"],
-                    record["file_size"],
-                    record["md5sum"],
-                    record["access"],
-                    Jsonb(metadata),
-                ),
-            )
+            (
+                external_file_id,
+                record["file_name"],
+                record["data_format"],
+                record["file_size"],
+                record["md5sum"],
+                record["access"],
+                Jsonb(metadata),
+            ),
+        )
 
-            internal_file_id = cursor.fetchone()[0]
-            imported_files += 1
+        internal_file_id = cursor.fetchone()[0]
+        imported_files += 1
 
-            for case in record["cases"]:
-                external_case_id = case["case_id"]
+        for case in record["cases"]:
+            external_case_id = case["case_id"]
 
-                if external_case_id not in case_id_map:
-                    raise ValueError(f"Unknown case UUID: {external_case_id}")
-
-                cursor.execute(
-                    """
+            cursor.execute(
+                """
                     INSERT INTO research.file_cases (
                         file_id,
                         case_id
@@ -694,22 +786,19 @@ def import_files(cursor, study_id):
                     VALUES (%s, %s)
                     ON CONFLICT (file_id, case_id) DO NOTHING
                     """,
-                    (
-                        internal_file_id,
-                        case_id_map[external_case_id],
-                    ),
-                )
+                (
+                    internal_file_id,
+                    case_id_map[external_case_id],
+                ),
+            )
 
-                imported_case_links += 1
+            imported_case_links += 1
 
-                for sample in case.get("samples", []):
-                    external_sample_id = sample["sample_id"]
+            for sample in case.get("samples", []):
+                external_sample_id = sample["sample_id"]
 
-                    if external_sample_id not in sample_id_map:
-                        raise ValueError(f"Unknown sample UUID: {external_sample_id}")
-
-                    cursor.execute(
-                        """
+                cursor.execute(
+                    """
                         INSERT INTO research.file_samples (
                             file_id,
                             sample_id
@@ -717,13 +806,13 @@ def import_files(cursor, study_id):
                         VALUES (%s, %s)
                         ON CONFLICT (file_id, sample_id) DO NOTHING
                         """,
-                        (
-                            internal_file_id,
-                            sample_id_map[external_sample_id],
-                        ),
-                    )
+                    (
+                        internal_file_id,
+                        sample_id_map[external_sample_id],
+                    ),
+                )
 
-                    imported_sample_links += 1
+                imported_sample_links += 1
 
     print(f"Files imported: {imported_files}")
     print(f"File-case links processed: {imported_case_links}")
@@ -739,8 +828,8 @@ def main():
         inspect_catalog()
         return
 
-    if not INPUT_FILE.is_file():
-        raise FileNotFoundError(INPUT_FILE)
+    # Validate the complete snapshot before opening a database connection.
+    inspect_catalog()
 
     print("=== GDC STUDY, CASE, SAMPLE AND FILE IMPORT ===")
     print(f"Target database: {args.database}")

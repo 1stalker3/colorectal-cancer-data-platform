@@ -39,6 +39,81 @@ def test_validate_record_rejects_non_list_cases():
         validate_record(record, 1)
 
 
+def test_validate_record_accepts_case_and_sample_from_target_project():
+    record = valid_record()
+    record["cases"] = [
+        {
+            "case_id": "case-uuid",
+            "project": {"project_id": "TCGA-READ"},
+            "samples": [{"sample_id": "sample-uuid"}],
+        }
+    ]
+
+    validate_record(record, 1)
+
+
+@pytest.mark.parametrize("case_id", [None, "", "   ", 123])
+def test_validate_record_rejects_invalid_case_id(case_id):
+    record = valid_record()
+    record["cases"] = [
+        {
+            "case_id": case_id,
+            "project": {"project_id": "TCGA-READ"},
+            "samples": [],
+        }
+    ]
+
+    with pytest.raises(ValueError, match="case_id"):
+        validate_record(record, 1)
+
+
+@pytest.mark.parametrize(
+    "project",
+    [None, {}, {"project_id": None}, {"project_id": ""}],
+)
+def test_validate_record_rejects_missing_project_id(project):
+    record = valid_record()
+    record["cases"] = [
+        {
+            "case_id": "case-uuid",
+            "project": project,
+            "samples": [],
+        }
+    ]
+
+    with pytest.raises(ValueError, match="project_id"):
+        validate_record(record, 1)
+
+
+def test_validate_record_rejects_foreign_project():
+    record = valid_record()
+    record["cases"] = [
+        {
+            "case_id": "case-uuid",
+            "project": {"project_id": "TCGA-LUAD"},
+            "samples": [],
+        }
+    ]
+
+    with pytest.raises(ValueError, match="TCGA-READ"):
+        validate_record(record, 1)
+
+
+@pytest.mark.parametrize("sample_id", [None, "", "   ", 123])
+def test_validate_record_rejects_invalid_sample_id(sample_id):
+    record = valid_record()
+    record["cases"] = [
+        {
+            "case_id": "case-uuid",
+            "project": {"project_id": "TCGA-READ"},
+            "samples": [{"sample_id": sample_id}],
+        }
+    ]
+
+    with pytest.raises(ValueError, match="sample_id"):
+        validate_record(record, 1)
+
+
 def test_parse_args_uses_default_values(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["import_gdc_catalog.py"])
 
@@ -209,6 +284,8 @@ def test_main_imports_catalog_and_verifies_database_counts(monkeypatch, tmp_path
     )
     monkeypatch.setattr(catalog, "INPUT_FILE", tmp_path / "catalog.jsonl")
     catalog.INPUT_FILE.touch()
+    inspect_mock = MagicMock()
+    monkeypatch.setattr(catalog, "inspect_catalog", inspect_mock)
 
     connection_mock = MagicMock()
     cursor_mock = MagicMock()
@@ -261,6 +338,8 @@ def test_main_rejects_database_count_mismatch(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(catalog, "INPUT_FILE", tmp_path / "catalog.jsonl")
     catalog.INPUT_FILE.touch()
+    inspect_mock = MagicMock()
+    monkeypatch.setattr(catalog, "inspect_catalog", inspect_mock)
 
     connection_mock = MagicMock()
     cursor_mock = MagicMock()
@@ -394,6 +473,7 @@ def test_inspect_catalog_rejects_missing_sample_uuid(monkeypatch, tmp_path):
         "cases": [
             {
                 "case_id": "00000000-0000-4000-8000-000000000004",
+                "project": {"project_id": "TCGA-READ"},
                 "samples": [{}],
             }
         ],
@@ -432,6 +512,7 @@ def test_inspect_catalog_rejects_unexpected_statistics(monkeypatch, tmp_path):
 
 
 def test_inspect_catalog_accepts_expected_statistics(monkeypatch, tmp_path, capsys):
+    import hashlib
     import json
     import uuid
 
@@ -442,6 +523,7 @@ def test_inspect_catalog_accepts_expected_statistics(monkeypatch, tmp_path, caps
     cases = [
         {
             "case_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"case-{index}")),
+            "project": {"project_id": "TCGA-READ"},
             "samples": (
                 [
                     {
@@ -473,11 +555,15 @@ def test_inspect_catalog_accepts_expected_statistics(monkeypatch, tmp_path, caps
             }
             file.write(json.dumps(record) + "\n")
 
+    sha256 = hashlib.sha256(input_file.read_bytes()).hexdigest()
+
     monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
 
     manifest_file = tmp_path / "manifest_enriched.json"
     manifest = {
         "project_id": "TCGA-READ",
+        "sha256_algorithm": "sha256",
+        "sha256": sha256,
         "api_endpoint": "https://api.gdc.cancer.gov/files",
         "total_files_reported_by_gdc": 10387,
         "files_processed": 10387,
@@ -496,6 +582,7 @@ def test_inspect_catalog_accepts_expected_statistics(monkeypatch, tmp_path, caps
             "experimental_strategy",
             "platform",
             "cases.case_id",
+            "cases.project.project_id",
             "cases.submitter_id",
             "cases.samples.sample_id",
             "cases.samples.submitter_id",
@@ -603,8 +690,8 @@ def test_import_cases_inserts_case_and_wraps_metadata(tmp_path, monkeypatch):
     record["cases"] = [
         {
             "case_id": "case-uuid-1",
-            "submitter_id": "TCGA-CASE-001",
             "project": {"project_id": "TCGA-READ"},
+            "submitter_id": "TCGA-CASE-001",
             "samples": [],
         }
     ]
@@ -642,8 +729,8 @@ def test_import_cases_deduplicates_same_case(tmp_path, monkeypatch):
     record1["cases"] = [
         {
             "case_id": "case-uuid-1",
-            "submitter_id": "TCGA-CASE-001",
             "project": {"project_id": "TCGA-READ"},
+            "submitter_id": "TCGA-CASE-001",
             "samples": [],
         }
     ]
@@ -652,8 +739,8 @@ def test_import_cases_deduplicates_same_case(tmp_path, monkeypatch):
     record2["cases"] = [
         {
             "case_id": "case-uuid-1",
-            "submitter_id": "TCGA-CASE-001",
             "project": {"project_id": "TCGA-READ"},
+            "submitter_id": "TCGA-CASE-001",
             "samples": [],
         }
     ]
@@ -684,6 +771,7 @@ def test_import_cases_rejects_conflicting_submitter_ids(tmp_path, monkeypatch):
     record1["cases"] = [
         {
             "case_id": "case-uuid-1",
+            "project": {"project_id": "TCGA-READ"},
             "submitter_id": "TCGA-CASE-001",
             "samples": [],
         }
@@ -693,6 +781,7 @@ def test_import_cases_rejects_conflicting_submitter_ids(tmp_path, monkeypatch):
     record2["cases"] = [
         {
             "case_id": "case-uuid-1",
+            "project": {"project_id": "TCGA-READ"},
             "submitter_id": "TCGA-CASE-999",
             "samples": [],
         }
@@ -728,6 +817,7 @@ def test_import_samples_inserts_sample_and_wraps_metadata(tmp_path, monkeypatch)
     record["cases"] = [
         {
             "case_id": "case-uuid-1",
+            "project": {"project_id": "TCGA-READ"},
             "submitter_id": "TCGA-CASE-001",
             "samples": [
                 {
@@ -787,6 +877,7 @@ def test_import_samples_deduplicates_identical_samples(tmp_path, monkeypatch):
     record["cases"] = [
         {
             "case_id": "case-uuid-1",
+            "project": {"project_id": "TCGA-READ"},
             "submitter_id": "TCGA-CASE-001",
             "samples": [sample, sample.copy()],
         }
@@ -815,6 +906,7 @@ def test_import_samples_rejects_incomplete_metadata(tmp_path, monkeypatch):
     record["cases"] = [
         {
             "case_id": "case-uuid-1",
+            "project": {"project_id": "TCGA-READ"},
             "submitter_id": "TCGA-CASE-001",
             "samples": [
                 {
@@ -852,6 +944,7 @@ def test_import_samples_rejects_missing_parent_case(tmp_path, monkeypatch):
     record["cases"] = [
         {
             "case_id": "case-uuid-1",
+            "project": {"project_id": "TCGA-READ"},
             "submitter_id": "TCGA-CASE-001",
             "samples": [
                 {
@@ -901,6 +994,7 @@ def test_import_samples_rejects_conflicting_sample_metadata(tmp_path, monkeypatc
     record["cases"] = [
         {
             "case_id": "case-uuid-1",
+            "project": {"project_id": "TCGA-READ"},
             "submitter_id": "TCGA-CASE-001",
             "samples": [sample1, sample2],
         }
@@ -936,6 +1030,7 @@ def test_import_files_inserts_file_and_relationships(tmp_path, monkeypatch):
     record["cases"] = [
         {
             "case_id": "case-uuid-1",
+            "project": {"project_id": "TCGA-READ"},
             "submitter_id": "TCGA-CASE-001",
             "samples": [
                 {
@@ -999,6 +1094,7 @@ def test_import_files_inserts_multiple_case_and_sample_relationships(
     record["cases"] = [
         {
             "case_id": "case-uuid-1",
+            "project": {"project_id": "TCGA-READ"},
             "submitter_id": "TCGA-CASE-001",
             "samples": [
                 {
@@ -1015,6 +1111,7 @@ def test_import_files_inserts_multiple_case_and_sample_relationships(
         },
         {
             "case_id": "case-uuid-2",
+            "project": {"project_id": "TCGA-READ"},
             "submitter_id": "TCGA-CASE-002",
             "samples": [
                 {
@@ -1082,6 +1179,7 @@ def test_import_files_is_idempotent_on_repeated_import(tmp_path, monkeypatch):
     record["cases"] = [
         {
             "case_id": "case-uuid-1",
+            "project": {"project_id": "TCGA-READ"},
             "submitter_id": "TCGA-CASE-001",
             "samples": [
                 {
@@ -1175,6 +1273,7 @@ def test_import_files_rejects_unknown_case_uuid(tmp_path, monkeypatch):
     record["cases"] = [
         {
             "case_id": "unknown-case-uuid",
+            "project": {"project_id": "TCGA-READ"},
             "submitter_id": "TCGA-CASE-001",
             "samples": [],
         }
@@ -1194,7 +1293,12 @@ def test_import_files_rejects_unknown_case_uuid(tmp_path, monkeypatch):
     ):
         catalog.import_files(cursor, 10)
 
-    assert cursor.execute.call_count == 3
+    assert cursor.execute.call_count == 2
+    cursor.fetchone.assert_not_called()
+    assert not any(
+        "INSERT INTO research.files" in call.args[0]
+        for call in cursor.execute.call_args_list
+    )
 
 
 def test_import_files_rejects_unknown_sample_uuid(tmp_path, monkeypatch):
@@ -1208,6 +1312,7 @@ def test_import_files_rejects_unknown_sample_uuid(tmp_path, monkeypatch):
     record["cases"] = [
         {
             "case_id": "case-uuid-1",
+            "project": {"project_id": "TCGA-READ"},
             "submitter_id": "TCGA-CASE-001",
             "samples": [
                 {
@@ -1236,10 +1341,18 @@ def test_import_files_rejects_unknown_sample_uuid(tmp_path, monkeypatch):
     ):
         catalog.import_files(cursor, 10)
 
-    assert cursor.execute.call_count == 4
+    assert cursor.execute.call_count == 2
+    cursor.fetchone.assert_not_called()
+    assert not any(
+        "INSERT INTO research.files" in call.args[0]
+        or "INSERT INTO research.file_cases" in call.args[0]
+        or "INSERT INTO research.file_samples" in call.args[0]
+        for call in cursor.execute.call_args_list
+    )
 
 
 def _valid_manifest_fixture(tmp_path, monkeypatch):
+    import hashlib
     import json
     from collections import Counter
 
@@ -1258,6 +1371,7 @@ def _valid_manifest_fixture(tmp_path, monkeypatch):
         "experimental_strategy",
         "platform",
         "cases.case_id",
+        "cases.project.project_id",
         "cases.submitter_id",
         "cases.samples.sample_id",
         "cases.samples.submitter_id",
@@ -1266,8 +1380,14 @@ def _valid_manifest_fixture(tmp_path, monkeypatch):
         "cases.samples.tumor_descriptor",
     ]
 
+    input_file = tmp_path / "files_enriched.jsonl"
+    jsonl_content = b'{"fixture": true}\n'
+    input_file.write_bytes(jsonl_content)
+
     manifest = {
         "project_id": "TCGA-READ",
+        "sha256_algorithm": "sha256",
+        "sha256": hashlib.sha256(jsonl_content).hexdigest(),
         "api_endpoint": "https://api.gdc.cancer.gov/files",
         "total_files_reported_by_gdc": 2,
         "files_processed": 2,
@@ -1300,6 +1420,7 @@ def _valid_manifest_fixture(tmp_path, monkeypatch):
     manifest_file = tmp_path / "manifest_enriched.json"
     manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
     monkeypatch.setattr(catalog, "MANIFEST_FILE", manifest_file)
+    monkeypatch.setattr(catalog, "INPUT_FILE", input_file)
 
     return catalog, manifest, counters, manifest_file
 
@@ -1351,4 +1472,45 @@ def test_validate_manifest_rejects_counter_mismatch(tmp_path, monkeypatch):
     manifest_file.write_text(__import__("json").dumps(manifest), encoding="utf-8")
 
     with pytest.raises(ValueError, match="Manifest counter mismatch for access_levels"):
+        catalog.validate_manifest(2, counters)
+
+
+def test_validate_manifest_rejects_unsupported_hash_algorithm(tmp_path, monkeypatch):
+    catalog, manifest, counters, manifest_file = _valid_manifest_fixture(
+        tmp_path, monkeypatch
+    )
+    manifest["sha256_algorithm"] = "md5"
+    manifest_file.write_text(__import__("json").dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="sha256_algorithm must be 'sha256'"):
+        catalog.validate_manifest(2, counters)
+
+
+def test_validate_manifest_rejects_malformed_sha256(tmp_path, monkeypatch):
+    catalog, manifest, counters, manifest_file = _valid_manifest_fixture(
+        tmp_path, monkeypatch
+    )
+    manifest["sha256"] = "not-a-valid-hash"
+    manifest_file.write_text(__import__("json").dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="sha256 must be 64 lowercase hexadecimal"):
+        catalog.validate_manifest(2, counters)
+
+
+def test_validate_manifest_rejects_incorrect_sha256(tmp_path, monkeypatch):
+    catalog, manifest, counters, manifest_file = _valid_manifest_fixture(
+        tmp_path, monkeypatch
+    )
+    manifest["sha256"] = "0" * 64
+    manifest_file.write_text(__import__("json").dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Manifest SHA-256 mismatch"):
+        catalog.validate_manifest(2, counters)
+
+
+def test_validate_manifest_detects_modified_jsonl(tmp_path, monkeypatch):
+    catalog, _, counters, _ = _valid_manifest_fixture(tmp_path, monkeypatch)
+    catalog.INPUT_FILE.write_bytes(b'{"fixture": false}\n')
+
+    with pytest.raises(ValueError, match="Manifest SHA-256 mismatch"):
         catalog.validate_manifest(2, counters)

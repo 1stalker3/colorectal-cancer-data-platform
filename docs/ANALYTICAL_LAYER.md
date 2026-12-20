@@ -12,7 +12,12 @@
 
 Представления построены поверх нормализованных таблиц схемы `research`.
 
-**Текущий статус:** представления созданы и проверены в тестовой базе `crc_schema_test`. В production-базу `crc_research` миграции аналитического слоя не применялись.
+**Текущий статус:**
+
+- В `crc_schema_test` находятся исходные данные когорты: 1 study, 172 patients, 172 cases, 230 diagnoses, 545 samples и 10 387 files. Эти количества относятся к базовым таблицам, а не являются результатом проверки новой версии представлений.
+- Миграции 001–009 применены к изолированной тестовой базе `crc_view_regression_test`.
+- Регрессионные тесты аналитических представлений в `crc_view_regression_test` пройдены. Тестовые данные внутри проверок откатываются транзакцией.
+- В `crc_research` миграции аналитического слоя не применялись.
 
 ## 2. Источник данных и исследовательская когорта
 
@@ -86,11 +91,15 @@ TCGA-READ нельзя автоматически интерпретироват
 - `case_agg` отдельно агрегирует случаи пациента в JSONB-массив `cases`.
 - `diagnosis_agg` отдельно агрегирует диагнозы.
 - `sample_agg` отдельно агрегирует образцы.
+- Образцы связываются со случаями по `samples.case_id = cases.case_id`.
+- Группировка образцов выполняется по `cases.patient_id`, а не по `samples.patient_id`.
 - Все три агрегата подключаются через LEFT JOIN.
 - Для отсутствующих случаев возвращаются `case_count = 0` и `cases = []`.
 - Для отсутствующих диагнозов и образцов используются COALESCE и типизированные пустые массивы.
 
 Независимая предварительная агрегация случаев, диагнозов и образцов предотвращает размножение строк при наличии у пациента нескольких связанных записей. Представление сохраняет одну строку на пациента, в том числе если у него нет случаев, диагнозов или образцов.
+
+**Особенность связи образцов:** принадлежность образца пациенту определяется через связанный случай: `samples.case_id → cases.case_id → cases.patient_id`. Поле `samples.patient_id` не используется в `sample_agg` для определения пациента. Поэтому образец с `samples.patient_id IS NULL` всё равно попадёт в сводку, если его `case_id` связан со случаем, у которого заполнен `patient_id`.
 
 ## 4. Представление v_case_clinical
 
@@ -182,6 +191,21 @@ TCGA-READ нельзя автоматически интерпретироват
 Предоставляет агрегированную клиническую сводку на уровне пациента.
 
 Всего: 33 столбца.
+
+### Контракт типов PostgreSQL
+
+| Столбцы | Тип PostgreSQL |
+|---|---|
+| `patient_id`, `case_count`, `study_id`, `diagnosis_count`, `primary_diagnosis_count`, `additional_diagnosis_count`, `unclassified_diagnosis_count`, `sample_count`, `tumor_sample_count`, `normal_sample_count` | `BIGINT` |
+| `external_patient_id`, `sex`, `vital_status`, `study_source`, `study_accession` | `VARCHAR` |
+| `study_title` | `TEXT` |
+| `cases` | `JSONB` |
+| `diagnosis_ids`, `sample_ids` | `BIGINT[]` |
+| `age_at_diagnosis_days`, `primary_diagnosis_years` | `INTEGER[]` |
+| `primary_diagnoses`, `additional_diagnoses`, `unclassified_diagnoses` | `TEXT[]` |
+| `icd_10_codes`, `primary_morphologies`, `primary_stages`, `additional_icd_10_codes`, `additional_morphologies`, `unclassified_morphologies`, `external_sample_ids`, `sample_types`, `tissue_types` | `VARCHAR[]` |
+
+Типы соответствуют фактическому описанию столбцов `research.v_patient_clinical_summary` в `crc_view_regression_test`.
 
 ### Идентификаторы и контекст
 
@@ -400,35 +424,43 @@ FROM research.v_patient_clinical_summary
 CROSS JOIN LATERAL jsonb_array_elements(cases) AS case_data
 GROUP BY case_data->>'primary_site'
 ORDER BY patient_count DESC;
+```
 
+### 10.2. Распределение первичных диагнозов
 
-10.2. Распределение первичных диагнозов
+```sql
 SELECT
     primary_diagnoses,
     COUNT(*) AS patient_count
 FROM research.v_patient_clinical_summary
 GROUP BY primary_diagnoses
 ORDER BY patient_count DESC;
+```
 
+### 10.3. Распределение стадий
 
-10.3. Распределение стадий
+```sql
 SELECT
     unnest(primary_stages) AS stage,
     COUNT(*) AS patient_count
 FROM research.v_patient_clinical_summary
 GROUP BY stage
 ORDER BY stage;
+```
 
+### 10.4. Количество опухолевых и нормальных образцов
 
-10.4. Количество опухолевых и нормальных образцов
+```sql
 SELECT
     SUM(tumor_sample_count) AS tumor_samples,
     SUM(normal_sample_count) AS normal_samples,
     SUM(sample_count) AS total_samples
 FROM research.v_patient_clinical_summary;
+```
 
+### 10.5. Пациенты с несколькими диагнозами
 
-10.5. Пациенты с несколькими диагнозами
+```sql
 SELECT
     external_patient_id,
     diagnosis_count,
@@ -439,9 +471,11 @@ SELECT
 FROM research.v_patient_clinical_summary
 WHERE diagnosis_count > 1
 ORDER BY diagnosis_count DESC, external_patient_id;
+```
 
+### 10.6. Детализация диагнозов конкретного пациента
 
-10.6. Детализация диагнозов конкретного пациента
+```sql
 SELECT
     external_patient_id,
     diagnosis_id,
@@ -456,9 +490,11 @@ SELECT
 FROM research.v_diagnosis_detail
 WHERE external_patient_id = 'TCGA-AF-2689'
 ORDER BY diagnosis_id;
+```
 
+### 10.7. Поиск пациентов без первичной стадии
 
-10.7. Поиск пациентов без первичной стадии
+```sql
 SELECT
     external_patient_id,
     primary_diagnoses,
@@ -467,21 +503,26 @@ FROM research.v_patient_clinical_summary
 WHERE primary_diagnosis_count > 0
   AND cardinality(primary_stages) = 0
 ORDER BY external_patient_id;
+```
 
+## 11. Миграции и состояние окружений
 
-11. Миграции и состояние окружений
-Миграция	Назначение	Тестовая база
-005_case_primary_site.sql	Добавление cases.primary_site	Применена
-006_v_case_clinical.sql	Представление на уровне случая	Применена
-007_v_diagnosis_detail.sql	Представление на уровне диагноза	Применена
-008_v_patient_clinical_summary.sql	Сводка на уровне пациента	Применена
-009_v_patient_clinical_summary_multi_case.sql	Агрегация нескольких cases в сводке пациента	Применена
-Все перечисленные изменения проверены на чистой тестовой базе PostgreSQL 17 (crc-sql-migration-test); регрессионные тесты пройдены.
+| Миграция | Назначение |
+|---|---|
+| `005_case_primary_site.sql` | Добавление `cases.primary_site` |
+| `006_v_case_clinical.sql` | Представление на уровне случая |
+| `007_v_diagnosis_detail.sql` | Представление на уровне диагноза |
+| `008_v_patient_clinical_summary.sql` | Первоначальная сводка на уровне пациента |
+| `009_v_patient_clinical_summary_multi_case.sql` | Агрегация нескольких cases в сводке пациента |
 
-Production crc_research не изменялась этими миграциями.
+Миграции 001–009 применены к изолированной чистой тестовой базе PostgreSQL `crc_view_regression_test`. Динамические регрессионные тесты аналитических представлений пройдены. Тестовые записи создаются внутри транзакции и откатываются, поэтому после тестирования база не содержит постоянной когорты.
+
+В `crc_schema_test` подтверждено наличие исходных данных в базовых таблицах: 1 study, 172 patients, 172 cases, 230 diagnoses, 545 samples и 10 387 files. Это подтверждение наличия данных, а не проверка актуальной реализации представлений из миграции 009.
+
+Production-база `crc_research` этими миграциями не изменялась.
 
 Перед переносом изменений в production необходимы отдельная проверка миграций, резервное копирование и повторная валидация.
-12. Ограничения текущей реализации
+## 12. Ограничения текущей реализации
 1. Проект TCGA-READ содержит несколько анатомических локализаций.
 2. Клинические поля неполны; отсутствие значения не означает отсутствие признака.
 3. v_case_clinical показывает только диагнозы, помеченные как первичные.
@@ -491,7 +532,7 @@ Production crc_research не изменялась этими миграциям�
 7. Демографический возраст и возраст диагноза имеют разное происхождение и смысл.
 8. Текущие представления предназначены для исследовательской аналитики, а не для клинического принятия решений.
 9. Аналитический слой не выполняет автоматическую клиническую нормализацию и не восстанавливает отсутствующие значения.
-13. Следующие этапы развития
+## 13. Следующие этапы развития
 Рекомендуемая последовательность:
 1. Зафиксировать документацию и SQL-контракты текущих представлений.
 2. Добавить автоматические regression-тесты для количества строк, уникальности и агрегатных инвариантов.
@@ -500,6 +541,6 @@ Production crc_research не изменялась этими миграциям�
 5. Спроектировать аналитические представления для молекулярных данных после изучения семантики assay и доступных типов файлов.
 6. Подготовить воспроизводимые исследовательские запросы и отчёты.
 7. Отдельно спланировать перенос проверенных миграций в production.
-Статус документа: сформирован по фактическим SQL-определениям, результатам аудита и тестирования crc_schema_test.
+Статус документа: сформирован по SQL-определениям миграций, аудиту исходных данных в `crc_schema_test` и регрессионному тестированию миграций 001–009 в `crc_view_regression_test`.
 
-Последняя проверенная версия аналитического слоя: миграции 005–009.
+Последняя проверенная версия аналитического слоя: миграции 001–009. Проверка актуальных представлений на полной когорте в отдельной тестовой базе ещё требуется.
